@@ -203,14 +203,15 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         Animate(false);
     }
 
-    async Task Write(LightFrame frame,long now)
+    async Task Write(LightFrame frame,long now,bool transition=false)
     {
         if(frame.Wave>0) await driver.Mix(frame.Color,(int)(now%6000)*Rainbow.Turn/6000,frame.Wave);
+        else if(transition) await driver.Transition(frame.Color);
         else await driver.Set(frame.Color);
         shown=frame;
     }
 
-    async Task Begin(RgbState target,bool reconnect)
+    async Task Begin(RgbState target,bool reconnect,long? start=null)
     {
         long now=Environment.TickCount64;
         if(reconnect) shown=default;
@@ -223,7 +224,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             // Establish the SDK connection with black before starting the clock.
             await Write(default,now);
         }
-        fadeStart=driver is AuraDriver {Streaming:false} ? null : Environment.TickCount64;
+        fadeStart=driver is AuraDriver {Streaming:false} ? null :
+            reconnect ? Environment.TickCount64 : start??now;
         Animate(fading || target.Animated);
     }
 
@@ -246,7 +248,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 fadeStart??=now;
                 double progress=(now-fadeStart.Value)/(double)fadeMs;
                 if(progress<1) {
-                    await Write(from.Blend(end,progress),now);
+                    await Write(from.Blend(end,progress),now,transition:true);
                     return;
                 }
                 fading=false;
@@ -411,7 +413,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             while(true) {
                 long now=Environment.TickCount64;
                 double progress=(now-start)/(double)Math.Min(limit??fadeMs,fadeMs);
-                await Write(source.Blend(default,progress),now);
+                await Write(source.Blend(default,progress),now,transition:progress<1);
                 if(progress>=1) return;
                 await Task.Delay(20);
             }
@@ -448,8 +450,9 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         catch(OperationCanceledException) {}
     }
 
-    public async Task<int> Command(string payload,Func<bool> authorized)
+    public async Task<int> Command(string payload,Func<bool> authorized,long? start=null)
     {
+        start??=Environment.TickCount64;
         if(!await gate.WaitAsync(1000)) return 503;
         try
         {
@@ -478,7 +481,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 try {
                     bool reconnect=appliedRevision!=revision || monitor==null;
                     if(target==state && fading && !reconnect) return 204;
-                    await Begin(target,reconnect);
+                    await Begin(target,reconnect,start);
                     Track(target,sdk?.Revision ?? revision);
                 }
                 catch {

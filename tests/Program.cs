@@ -253,6 +253,9 @@ Check(O11Wave.Distance(0,5)==0 && O11Wave.Distance(3,0)==23);
 Check(O11Wave.Distance(3,6)==24 && O11Wave.Distance(3,11)==24);
 Check(O11Wave.Distance(0,10)==43 && O11Wave.Distance(0,15)==43);
 Check(O11Wave.Report(4,0,100)[11]==8);
+Check(!new O11Wave.Request(0x102030,0,true).Static);
+Check(new O11Wave.Request(0x102030,0,false).Static);
+Check(!new O11Wave.Request(0,100,false).Static);
 var caseAck=O11Wave.Report(3,0,0,0xFF0000);
 Check(!O11Wave.Displaced(caseAck,0xFF3B00));
 caseAck[1]=2;
@@ -320,7 +323,7 @@ try {
     await fadeLamp.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
     Check(fadeDriver.Last==0 && fadeLamp.State!.Color==255);
     await Task.Delay(180);
-    Check(fadeDriver.Last is >0 and <255);
+    Check(fadeDriver.Last is >0 and <255 && fadeDriver.Moving);
     int prior=fadeDriver.Last!.Value;
     await fadeLamp.Command("""{"state":"ON","color":{"r":0,"g":0,"b":255}}""",()=>true);
     Check(fadeDriver.Last>=prior && fadeDriver.Last<256);
@@ -360,7 +363,7 @@ try {
     Check(fadeDriver.Last is >0 and <255);
     await fadeLamp.Wake();
     await Task.Delay(400);
-    Check(fadeDriver.Last==255);
+    Check(fadeDriver.Last==255 && !fadeDriver.Moving);
     await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
     await fadeLamp.Suspend();
     await fadeLamp.PrepareWake();
@@ -427,8 +430,11 @@ sealed class ReconnectingRgb : IReconnectableRgb
     public bool Online {get;set;}=true;
     public int Revision {get;set;}
     public int Writes;
+    public bool Moving;
+    public async Task Transition(int color){await Set(color);Moving=true;}
     public int? Last;
     public Task Set(int color){
+        Moving=false;
         Listening=true;
         if(!Online) throw new IOException();
         Last=color;

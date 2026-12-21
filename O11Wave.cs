@@ -79,8 +79,11 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
 
     // VendorLight serializes requests. A single writer owns the case across
     // every effect, so the last wave frame cannot overwrite a new solid colour.
-    sealed record Request(int? Uniform,int Level)
+    // Only the settled colour uses the firmware static effect. During a
+    // fade the app has already interpolated the colour for this instant.
+    internal sealed record Request(int? Uniform,int Level,bool Transition)
     {
+        internal bool Static=>Level==0 && !Transition;
         internal readonly TaskCompletionSource<bool> Applied=new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     readonly AutoResetEvent changed=new(false);
@@ -90,15 +93,15 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
 
     public async Task Restore()
     {
-        if(current is { } request && !await Paint(request.Uniform,request.Level,true)) throw new IOException();
+        if(current is { } request && !await Paint(request.Uniform,request.Level,true,request.Transition)) throw new IOException();
     }
 
-    public async Task<bool> Paint(int? uniform,int level,bool force=false)
+    public async Task<bool> Paint(int? uniform,int level,bool force=false,bool transition=false)
     {
         if(failed || stopping) return false;
         var request=current;
-        if(force || request==null || request.Uniform!=uniform || request.Level!=level) {
-            current=request=new(uniform,level);
+        if(force || request==null || request.Uniform!=uniform || request.Level!=level || request.Transition!=transition) {
+            current=request=new(uniform,level,transition);
             if(worker==null) {
                 worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
                 worker.Start();
@@ -169,7 +172,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                 int phase=(int)((origin+now)%6000000*Rainbow.Turn/6000000);
                 int level=request.Level;
                 bool complete=true;
-                bool solid=request.Level==0 && staticSupported!=false;
+                bool solid=request.Static && staticSupported!=false;
                 if(solid) {
                     solid=Send(Solid(request.Uniform??0));
                     active=false;
@@ -189,7 +192,6 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                 }
                 if(complete) {
                     active=!solid;
-                    request.Applied.TrySetResult(true);
                     request.Applied.TrySetResult(true);
                     if(request.Level==0) {
                         failures=0;

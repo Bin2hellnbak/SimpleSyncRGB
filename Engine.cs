@@ -107,9 +107,10 @@ sealed class Engine
     public async Task<int> Manual(string body,bool vendorsOnly)
     {
         Ready();
+        long start=Environment.TickCount64;
         var sends=new List<Task<int>>();
         foreach(var lamp in new[]{Corsair,Razer,Aura})
-            if(lamp.Enabled) sends.Add(lamp.Command(body,()=>true));
+            if(lamp.Enabled) sends.Add(lamp.Command(body,()=>true,start));
         if(DynamicEnabled && !vendorsOnly) sends.Add(Command("light",body,false,CancellationToken.None));
         if(sends.Count==0) return 404;
         return (await Task.WhenAll(sends)).All(x=>x==204)?204:409;

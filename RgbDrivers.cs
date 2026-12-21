@@ -8,6 +8,7 @@ namespace SimpleSyncRGB;
 interface IRgbDriver
 {
     Task Set(int color);
+    Task Transition(int color)=>Set(color);
     Task Frame(int phase,int level,bool wave)=>Set(Rainbow.Color(phase,level));
     Task Mix(int color,int phase,int level)=>Set(Rainbow.Overlay(color,phase,level));
     Task Release();
@@ -65,6 +66,7 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
     }
 
     public Task Set(int color)=>PaintAll(color,0,0,false);
+    public Task Transition(int color)=>PaintAll(color,0,0,false,transition:true);
     public Task Frame(int phase,int level,bool wave)=>PaintAll(wave ? 0 : Rainbow.Color(phase,level),phase,level,wave);
 
     public Task Mix(int color,int phase,int level)=>PaintAll(color,phase,level,true);
@@ -100,7 +102,7 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
         }
     }
 
-    async Task PaintAll(int color,int phase,int level,bool wave)
+    async Task PaintAll(int color,int phase,int level,bool wave,bool transition=false)
     {
         last=(color,phase,level,wave);
         if(targets==null) await Scan();
@@ -127,7 +129,7 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
                     await Task.Delay(200); // let the initial Synapse reset settle
                 } catch { /* direct USB also works without the Chroma service */ }
             }
-            handled=await chassis.Paint(color,wave ? level : 0);
+            handled=await chassis.Paint(color,wave ? level : 0,transition:transition);
             if(!handled) {
                 CloseCase();
                 nextProbe=Environment.TickCount64+30000;
