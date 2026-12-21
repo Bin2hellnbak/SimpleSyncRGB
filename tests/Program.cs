@@ -36,6 +36,17 @@ Check(!File.Exists(Path.Combine(fresh,"identity.bin")));
 File.Delete(Path.Combine(fresh,"icue.enabled"));
 Engine.Import(fresh,legacyFolder);
 Check(!File.Exists(Path.Combine(fresh,"icue.enabled")));
+var engine=new Engine(fresh,legacyFolder,false);
+Check(engine.FadeMs==750);
+foreach(var bad in new[]{"{}", """{"milliseconds":-50}""","""{"milliseconds":5050}""","""{"milliseconds":51}""","""{"milliseconds":0,"extra":0}"""})
+    Check(await engine.Command("fade",bad,false,default)==400);
+Check(await engine.Command("fade","""{"milliseconds":5000}""",false,default)==204);
+Check(new Engine(fresh,legacyFolder,false).FadeMs==5000);
+Check(await engine.SetFade(0)==204);
+Check(new Engine(fresh,legacyFolder,false).FadeMs==0);
+File.WriteAllText(Path.Combine(fresh,"fade-ms.txt"),"broken");
+Check(new Engine(fresh,legacyFolder,false).FadeMs==750);
+Console.WriteLine("Fade validation, instant, restart and corrupt setting recovery passed");
 Directory.Delete(migration,true);
 Console.WriteLine("One-time RGB-only migration passed");
 var taskXml=System.Xml.Linq.XDocument.Parse(SignIn.Preview());

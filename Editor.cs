@@ -41,7 +41,35 @@ public partial class App
         panel.Children.Add(Line(Labels("Effect"),mode));
         panel.Children.Add(colours);
         panel.Children.Add(brightness);
+        var fade=new Slider {Minimum=0,Maximum=Engine.MaxFade,StepFrequency=Engine.FadeStep,
+            SmallChange=Engine.FadeStep,LargeChange=250,IsThumbToolTipEnabled=false,Value=bridge.FadeMs};
+        var seconds=Hint("");
+        seconds.Opacity=1;
+        seconds.MinWidth=60;
+        seconds.TextAlignment=TextAlignment.Right;
+        var row=Line(fade,seconds);
+        row.ColumnDefinitions.Insert(0,new ColumnDefinition{Width=GridLength.Auto});
+        Grid.SetColumn(fade,1);Grid.SetColumn(seconds,2);
+        row.Children.Add(new TextBlock{Text="Fade time",VerticalAlignment=VerticalAlignment.Center});
+        panel.Children.Add(row);
+        string Label(double ms)=>ms==0?"Instant":$"{ms/1000:0.00} s";
+        seconds.Text=Label(fade.Value);
+        bool updatingFade=false,savingFade=false;
+        var saveFade=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(180)};
+        fade.ValueChanged+=(_,e)=>{
+            seconds.Text=Label(e.NewValue);
+            if(updatingFade) return;
+            saveFade.Stop();saveFade.Start();
+        };
+        saveFade.Tick+=async (_,_)=>{
+            saveFade.Stop();
+            savingFade=true;
+            try {await bridge.SetFade((int)fade.Value);}
+            catch {status.Text="Could not save the fade time.";}
+            finally {savingFade=false;Refresh();}
+        };
         var names=Microsoft.UI.Xaml.Automation.AutomationProperties.SetName;
+        names(fade,"Fade time in milliseconds");
         names(power,"Lighting power");names(mode,"Effect");names(level,"Brightness");
         var selected=Paint(0xff6500);
         bool syncing=false,busy=false,dirty=false;
@@ -114,6 +142,11 @@ public partial class App
         mode.SelectionChanged+=(_,_)=>Queue();
         level.ValueChanged+=(_,_)=>Queue();
         updateEditor=()=>{
+            if(!saveFade.IsEnabled && !savingFade && fade.Value!=bridge.FadeMs) {
+                updatingFade=true;
+                fade.Value=bridge.FadeMs;
+                updatingFade=false;
+            }
             if(dirty || busy || flyout.IsOpen || mode.IsDropDownOpen) return;
             syncing=true;
             var state=bridge.Current();

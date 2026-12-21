@@ -5,7 +5,7 @@
 <RuntimeIdentifier>win-x64</RuntimeIdentifier>
 <PlatformTarget>x64</PlatformTarget>
 <ApplicationManifest>app.manifest</ApplicationManifest>
-<Version>1.0.1</Version><ApplicationIcon>SimpleSyncRGB.ico</ApplicationIcon><UseWinUI>true</UseWinUI>
+<Version>1.1.0</Version><ApplicationIcon>SimpleSyncRGB.ico</ApplicationIcon><UseWinUI>true</UseWinUI>
 <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained><WindowsPackageType>None</WindowsPackageType>
 <ImplicitUsings>enable</ImplicitUsings>
 <Nullable>enable</Nullable>

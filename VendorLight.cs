@@ -47,7 +47,7 @@ readonly record struct LightFrame(int Color,int Wave)
     }
 }
 
-sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null,int fadeMs=750)
+sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null,int fadeMs=750,Func<int>? readFade=null)
 {
     public RgbDevices? Devices {get;}=LoadDevices(driver,flag);
     static RgbDevices? LoadDevices(IRgbDriver driver,string flag)
@@ -100,6 +100,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     long restoreDeadline;
     LightFrame shown,from;
     long? fadeStart;
+    int duration;
+    int FadeTime=>readFade?.Invoke()??fadeMs;
     bool fading,scheduled,suspended,holdBlack;
 
     // The enabled marker doubles as the per-user RGB preference. A plain
@@ -217,7 +219,9 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         if(reconnect) shown=default;
         from=shown;
         var end=LightFrame.Target(target,now);
-        fading=fadeMs>0 && from!=end && driver is not AuraDriver {Static:true};
+        // Keep this transition on its original curve if the slider changes mid-fade.
+        duration=FadeTime;
+        fading=duration>0 && from!=end && driver is not AuraDriver {Static:true};
         if(!fading) {
             await Write(end,now);
         } else if(reconnect) {
@@ -246,7 +250,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             }
             if(fading) {
                 fadeStart??=now;
-                double progress=(now-fadeStart.Value)/(double)fadeMs;
+                double progress=(now-fadeStart.Value)/(double)duration;
                 if(progress<1) {
                     await Write(from.Blend(end,progress),now,transition:true);
                     return;
@@ -361,7 +365,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             Animate(false);
             if(monitor==null) return;
             await FadeOut(400);
-            if(shown!=default || appliedRevision==null || fadeMs==0 || driver is AuraDriver {Streaming:false})
+            if(shown!=default || appliedRevision==null || driver is AuraDriver {Streaming:false})
                 try {await Write(default,Environment.TickCount64);} catch {}
             appliedRevision=null;
             ResetOutput();
@@ -406,13 +410,14 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     async Task FadeOut(int? limit=null)
     {
-        if(appliedRevision==null || fadeMs==0 || shown==default || driver is AuraDriver {Streaming:false}) return;
+        int length=Math.Min(limit??750,FadeTime);
+        if(appliedRevision==null || length==0 || shown==default || driver is AuraDriver {Streaming:false}) return;
         var start=Environment.TickCount64;
         var source=shown;
         try {
             while(true) {
                 long now=Environment.TickCount64;
-                double progress=(now-start)/(double)Math.Min(limit??fadeMs,fadeMs);
+                double progress=(now-start)/(double)length;
                 await Write(source.Blend(default,progress),now,transition:progress<1);
                 if(progress>=1) return;
                 await Task.Delay(20);

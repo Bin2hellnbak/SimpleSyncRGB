@@ -13,6 +13,26 @@ sealed class Engine
     public VendorLight Aura {get;}
     public bool DynamicEnabled {get;private set;}
     string WindowsOptOut=>Path.Combine(Folder,"dynamic.disabled");
+    // Integer milliseconds on disk and over IPC. One source of truth for all drivers.
+    public const int MaxFade=5000,FadeStep=50,DefaultFade=750;
+    volatile int fade=DefaultFade;
+    public int FadeMs=>fade;
+    string FadePath=>Path.Combine(Folder,"fade-ms.txt");
+    static bool Valid(int value)=>value is >=0 and <=MaxFade && value%FadeStep==0;
+    public async Task<int> SetFade(int value,CancellationToken stop=default)
+    {
+        if(!Valid(value)) return 400;
+        await gate.WaitAsync(stop);
+        try {
+            if(fade==value) return 204;
+            string temp=FadePath+".tmp";
+            await File.WriteAllTextAsync(temp,value.ToString(System.Globalization.CultureInfo.InvariantCulture),stop);
+            File.Move(temp,FadePath,true);
+            fade=value;
+            Signal();
+            return 204;
+        } finally {gate.Release();}
+    }
     public event Action? Changed;
     void Signal() {
         Changed?.Invoke();
@@ -41,12 +61,16 @@ sealed class Engine
     {
         Folder=folder;
         Import(folder,legacy);
+        try {
+            if(File.Exists(FadePath) && new FileInfo(FadePath).Length<=16 &&
+               int.TryParse(File.ReadAllText(FadePath),out int ms) && Valid(ms)) fade=ms;
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
         DynamicEnabled=!File.Exists(WindowsOptOut);
         if(!waitForBridge) rgbReady.TrySetResult();
         var icue=new Icue();
-        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,Signal,rgbReady.Task);
-        Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,Signal,rgbReady.Task);
-        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),Signal,rgbReady.Task);
+        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,Signal,rgbReady.Task,readFade:()=>FadeMs);
+        Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,Signal,rgbReady.Task,readFade:()=>FadeMs);
+        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),Signal,rgbReady.Task,readFade:()=>FadeMs);
         icue.Devices.Conflict=d=>Aura.Enabled && d.Kind is (512 or 1024) ? "Managed by Aura" :
             RgbDevices.Reserved(d,false,Razer.Enabled);
         Aura.Devices!.Conflict=d=>RgbDevices.Reserved(d,Corsair.Enabled,Razer.Enabled);
@@ -102,7 +126,7 @@ sealed class Engine
         if(WindowsLight() is {} w) return new(w.Enabled,w.Level,w.R,w.G,w.B,true);
         return rows.FirstOrDefault(s=>s!=null);
     }
-    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,light=WindowsLight(),dynamicEnabled=DynamicEnabled};
+    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,light=WindowsLight(),fadeMs=FadeMs,dynamicEnabled=DynamicEnabled};
 
     public async Task<int> Manual(string body,bool vendorsOnly)
     {
@@ -123,6 +147,14 @@ sealed class Engine
     }
     public async Task<int> Command(string target,string body,bool mirror,CancellationToken stop)
     {
+        if(target=="fade") {
+            using var doc=JsonDocument.Parse(body,new(){MaxDepth=1});
+            var root=doc.RootElement;
+            if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count()!=1 ||
+                !root.TryGetProperty("milliseconds",out var ms) || ms.ValueKind!=JsonValueKind.Number ||
+                !ms.TryGetInt32(out int value)) return 400;
+            return await SetFade(value,stop);
+        }
         if(target=="prepareLock") {
             _=ClearLockHint();
             await lighting.Change(request:true);
