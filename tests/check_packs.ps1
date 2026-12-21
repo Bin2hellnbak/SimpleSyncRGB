@@ -10,7 +10,7 @@ try {
     $source=$source.Replace('..\SimpleSyncRGB.ico',"$PWD\SimpleSyncRGB.ico").Replace('{localappdata}\Programs\SimpleSyncRGB',"$test\app")
     $source=$source.Substring(0,$source.IndexOf('[Icons]'))+$source.Substring($source.IndexOf('[Code]'))
     $source=$source.Substring(0,$source.IndexOf('  if not StopSimpleSyncRGB()'))+"end;"
-    $source=$source -replace "(?s)DownloadTemporaryFile\(.*?Digest, nil\);",@'
+    $source=$source -replace "(?s)Required := True;\s*Downloads\.Add\(.*?Digest\);",@'
           if not FileCopy(ExpandConstant('{src}\') + 'SimpleSyncRGB-' + Name + '.zip',ExpandConstant('{tmp}\') + Name + '.zip',False) then RaiseException('Missing test component');
 '@
     if($source.Contains('StopSimpleSyncRGB() then') -or $source.Contains('[Run]') -or !$source.Contains("Uninstallable=no") -or !$source.Contains("$test\app")){throw "Unsafe fixture"}

@@ -98,6 +98,5 @@ jobs:
         run: |
           $version = (Get-Content installer/release.txt -Raw).Trim()
           $assets = @(Get-ChildItem bin/Setup -File | ForEach-Object FullName)
-          $auraTag = (Get-Content bin/Setup/SimpleSyncRGB-packs.json -Raw | ConvertFrom-Json).auraTag
-          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Run SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. Internet access required for new or changed components. The installer verifies and reuses existing components. SimpleSyncRGB checks for updates and asks before installing. Optional direct ASUS lighting uses the separate [Aura installer](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/$auraTag/SimpleSyncRGB-Aura-Setup.exe). Existing DeskLink Aura services remain compatible. Installer is unsigned. Component archives are for Setup only."
+          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "[Download SimpleSyncRGB for Windows 11 x64](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/v$version/SimpleSyncRGB-Setup-x64.exe). Run this one installer while connected to the internet. Enable the lighting systems you use, then pick a colour. Direct ASUS support is available inside the app. Windows may warn you that the installer is unsigned. Existing users can install this update in the app."
           if ($LASTEXITCODE) { throw 'Release failed' }

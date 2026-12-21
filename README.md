@@ -4,13 +4,13 @@ A standalone WinUI 3 tray app for Windows 11 x64. Control a PC's lighting locall
 
 ## Get started
 
-1. Install [SimpleSyncRGB-Setup-x64.exe](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest). The installer is unsigned.
-2. Open SimpleSyncRGB from Start. Enable a lighting system and choose a colour. Expand Devices to select individual devices or rescan. Allow SimpleSyncRGB in iCUE and Chroma Apps if prompted. Turn off Device Memory Mode for Corsair devices.
+1. Install [SimpleSyncRGB-Setup-x64.exe](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest/download/SimpleSyncRGB-Setup-x64.exe) on Windows 11 x64. This is the only file you need. Keep your internet connection active while Setup downloads any missing components. The installer is unsigned.
+2. When SimpleSyncRGB opens, turn on the brands you use and pick a colour. The app links to the vendor software if you need it. For direct ASUS support, select **Set up direct ASUS lighting** and approve the Windows prompt. Expand Devices to select individual devices or rescan. Allow SimpleSyncRGB in iCUE and Chroma Apps if prompted. Turn off Device Memory Mode for Corsair devices.
 3. Close the window to keep the tray app running. Right-click the icon to open or exit it. Standard startup uses Windows sign-in. High priority uses a normal-permission sign-in task without a delay. Off disables automatic startup.
 
 ### Updates
 
-The installed app checks GitHub 30 seconds after launch and daily. Open SimpleSyncRGB to check manually, turn off automatic checks or approve a new version. Updates require confirmation and restart the app in the tray. Existing settings stay in place. The installer downloads missing or changed component packs over HTTPS, so fresh installs need internet access. It checks SHA-256 digests against the published release. This trusts the GitHub repository and is not independent code signing. The optional elevated Aura service and DeskLink update separately.
+The installed app checks GitHub 30 seconds after launch and daily. Open SimpleSyncRGB to check manually, turn off automatic checks or approve a new version. Updates require confirmation and restart the app in the tray. Existing settings stay in place. The installer downloads missing or changed component packs over HTTPS, so fresh installs need internet access. It checks SHA-256 digests against the published release. This trusts the GitHub repository and is not independent code signing. The optional Aura service and DeskLink update separately.
 
 ### Optional DeskLink integration
 
@@ -22,7 +22,7 @@ The local named pipe accepts only lighting requests from the same Windows accoun
 
 - Corsair iCUE uses the official SDK with device and LED enumeration. iCUE must stay running.
 - Razer Chroma uses the local Chroma SDK with direct O11 Dynamic Razer Edition support. Allow the app in Synapse.
-- For direct ASUS motherboard, GPU and supported peripheral lighting, install **SimpleSyncRGB-Aura-Setup.exe** using the link in the [latest release notes](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest). This separate optional installer requires administrator approval. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies. If LightingService replaces its saved profile while direct control is active, SimpleSyncRGB reconnects ASUS independently during its regular health check. Retries are limited to avoid repeated device scans.
+- Direct ASUS lighting uses the Aura SDK from Armoury Crate. Choose **Set up direct ASUS lighting** in the app to download and verify the optional service. Approve the Windows prompt with the account you use for lighting. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies. If LightingService replaces its saved profile while direct control is active, SimpleSyncRGB reconnects ASUS independently during its regular health check. Retries are limited to avoid repeated device scans.
 - Windows Dynamic Lighting is optional. Enabling it allows changes to Windows lighting settings for solid colours and power. Animated effects use vendor drivers. Windows settings use undocumented registry values and depend on hardware support.
 
 ### Lighting fades
@@ -61,6 +61,6 @@ Use Windows 11 x64, the .NET 10 SDK and Inno Setup 6. The build script checks th
 
 Push the tested source to `main` with the same new three-part version in `SimpleSyncRGB.csproj` and `installer/release.txt`. The Windows installer workflow builds, tests and publishes the release automatically. No manual file upload is needed. A workflow-only change or manual run with the current version rehearses packaging without publishing. The build summary reports the total asset size.
 
-The release includes the app installer, its checksum and small metadata files. GitHub hosts each dependency pack and the optional Aura installer at the release where it last changed. Keep those releases available. Changes to the direct service require a separate administrator-approved install. Users on versions before 1.2.0 need to run the new setup once to get in-app updates.
+The release includes the app installer, its checksum and small metadata files. GitHub hosts each dependency pack and the optional Aura installer at the release where it last changed. Keep those releases available. When releasing a new service, verify its installer and update the version, byte count and SHA-256 in `Update.AuraPackage` in a subsequent app release. The app only offers the pinned helper for new installations. Users on versions before 1.2.0 need to run the new setup once to get in-app updates.
 
 For an isolated installer test, run `./installer/build.ps1 -Online -CheckPacks -Output bin/TestSetup` in PowerShell 7 with an empty output directory. The build removes its temporary publish and test folders.

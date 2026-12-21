@@ -8,6 +8,15 @@ if(args.Contains("--check-updates")){
     Console.WriteLine($"Verified release metadata for {live?.Version} ({live?.Size} bytes)");
     return;
 }
+if(args.Contains("--check-aura-setup")){
+    using var client=new HttpClient();
+    var release=Update.AuraPackage;
+    using var source=await client.GetStreamAsync($"https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/v{release.Version}/SimpleSyncRGB-Aura-Setup.exe");
+    using var dest=new FileStream(Path.GetTempFileName(),FileMode.Create,FileAccess.Write,FileShare.None,4096,FileOptions.DeleteOnClose);
+    await release.Verify(source,dest,CancellationToken.None);
+    Console.WriteLine($"Aura setup verified without launching. SDK present {Update.HasAuraSdk}, service present {Update.HasAuraService}");
+    return;
+}
 await UpdateTests.Run();
 var watch=new AuraProfileWatch();
 watch.Start(100);
@@ -43,6 +52,14 @@ try {
 var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
 var legacyFolder=Path.Combine(migration,"old");
 var fresh=Path.Combine(migration,"new");
+var first=new Engine(Path.Combine(migration,"clean"),legacyFolder,false);
+Check(first.Current()==null && !first.DynamicEnabled);
+await first.SetVendor(first.Corsair,true);
+Check(first.Current() is {Controlled:false} && !first.Razer.Enabled && !first.Aura.Enabled);
+Check(new Engine(Path.Combine(migration,"clean"),legacyFolder,false).Corsair.Enabled);
+await first.SetVendor(first.Corsair,false);
+Check(first.Current()==null);
+Console.WriteLine("Fresh opt-in, persisted selection and disabled lighting passed");
 Directory.CreateDirectory(legacyFolder);
 File.WriteAllText(Path.Combine(legacyFolder,"icue.enabled"),"1");
 File.WriteAllText(Path.Combine(legacyFolder,"identity.bin"),"test");

@@ -79,6 +79,17 @@ begin
 end;
 
 #ifdef Packs
+var
+  Downloads: TDownloadWizardPage;
+  Required: Boolean;
+
+procedure InitializeWizard;
+begin
+  Downloads := CreateDownloadPage('Downloading Windows components',
+    'Setup checks each download before installing it. Keep your internet connection active.', nil);
+  Downloads.ShowBaseNameInsteadOfUrl := True;
+end;
+
 procedure EnsurePack(Name, Version, Digest: String);
 var
   Lines: TArrayOfString;
@@ -91,8 +102,9 @@ begin
   for I := 0 to GetArrayLength(Lines)-1 do begin
     Target := ExpandConstant('{app}\') + Copy(Lines[I], 66, MaxInt);
     if (not FileExists(Target)) or (CompareText(GetSHA256OfFile(Target), Copy(Lines[I],1,64)) <> 0) then begin
-      DownloadTemporaryFile('https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/v' +
-        Version + '/SimpleSyncRGB-' + Name + '.zip', Name + '.zip', Digest, nil);
+      Required := True;
+      Downloads.Add('https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/v' +
+        Version + '/SimpleSyncRGB-' + Name + '.zip', Name + '.zip', Digest);
       Exit;
     end;
   end;
@@ -104,9 +116,19 @@ begin
   Result := '';
 #ifdef Packs
   try
+    Downloads.Clear;
+    Required := False;
 #include AddBackslash(Packs) + "prepare.iss"
+    if Required then begin
+      Downloads.Show;
+      try
+        Downloads.Download;
+      finally
+        Downloads.Hide;
+      end;
+    end;
   except
-    Result := GetExceptionMessage;
+    Result := 'Could not prepare the Windows components. Check your connection and retry.' + #13#10 + GetExceptionMessage;
     Exit;
   end;
 #endif

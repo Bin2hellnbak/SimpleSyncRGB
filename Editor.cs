@@ -78,9 +78,9 @@ public partial class App
             percent.Text=value+"%";
             bool vendor=mode.SelectedIndex==3;
             bool rainbow=mode.SelectedIndex is 1 or 2;
-            colours.Visibility=rainbow || vendor?Visibility.Collapsed:Visibility.Visible;
+            colours.Visibility=rainbow?Visibility.Collapsed:Visibility.Visible;
             brightness.Visibility=vendor?Visibility.Collapsed:Visibility.Visible;
-            detail.Text=vendor?"Managed by device software":!power.IsOn?"Lights off":
+            detail.Text=vendor?"Choose a colour to start syncing":!power.IsOn?"Lights off":
                 rainbow?mode.SelectedItem!.ToString():Hex(selected);
             preview.Opacity=power.IsOn && !vendor?1:.45;
             if(rainbow) {
@@ -89,7 +89,7 @@ public partial class App
                 for(int i=0;i<stops.Length;i++)gradient.GradientStops.Add(new GradientStop{Color=Paint(stops[i]),Offset=i/4d});
                 preview.Background=gradient;
             } else preview.Background=new SolidColorBrush(vendor?Paint(0x858585):selected);
-            colour.Content=Hex(selected);
+            colour.Content=vendor?"Choose colour":Hex(selected);
         }
         void Queue(bool on=true) {
             if(syncing) return;
@@ -152,8 +152,7 @@ public partial class App
             var state=bridge.Current();
             bool vendor=state is {Controlled:false};
             bool available=state!=null || bridge.DynamicEnabled;
-            if(!available && status.Text.Length==0) status.Text="Enable a lighting system below to begin.";
-            else if(available && status.Text=="Enable a lighting system below to begin.") status.Text="";
+            card.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             power.IsEnabled=mode.IsEnabled=level.IsEnabled=colour.IsEnabled=available;
             palette.IsHitTestVisible=available;
             card.Opacity=available?1:.55;

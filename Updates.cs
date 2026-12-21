@@ -69,11 +69,49 @@ sealed record Update(Version Version, long Size, string Digest)
             throw new InvalidDataException();
     }
 
-    public async Task Install(Func<bool> ready,CancellationToken token) {
+    // Only this specific, previously reviewed helper can request elevation.
+    // Never use a remote update manifest or a user-provided path for the service.
+    internal static readonly Update AuraPackage=new(new Version(1,2,0),2088054,
+        "285A9E6C34AC327D7098B9CB5F24C83B671400741A6AA3B68A9B1DFB5BC52CD9");
+    const string AuraFile="SimpleSyncRGB-Aura-Setup.exe";
+    internal static bool HasAuraService {
+        get {
+            try {
+                using var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\DeskLinkAura");
+                return key!=null;
+            } catch(Exception ex) when(ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) {
+                // Never offer to replace a service we cannot inspect.
+                return true;
+            }
+        }
+    }
+
+    internal static bool HasAuraSdk {
+        get {
+            try {
+                using var registry=Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine,
+                    Microsoft.Win32.RegistryView.Registry32);
+                using var key=registry.OpenSubKey(@"SOFTWARE\Classes\CLSID\{05921124-5057-483E-A037-E9497B523590}\InprocServer32");
+                var path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ASUS","AuraSDK","AuraSdk_x86.dll");
+                return key?.GetValue("") is string registered && String.Equals(registered,path,StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(path);
+            } catch(Exception ex) when(ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) {
+                return false;
+            }
+        }
+    }
+
+    public static Task InstallAura(CancellationToken token)=>
+        AuraPackage.RunInstaller(()=>HasAuraSdk && !HasAuraService,token,true);
+
+    public Task Install(Func<bool> ready,CancellationToken token)=>RunInstaller(ready,token,false);
+
+    async Task RunInstaller(Func<bool> ready,CancellationToken token,bool aura) {
+        if(aura && (!ReferenceEquals(this,AuraPackage) || !ready() || !Installed)) throw new InvalidOperationException();
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         using var client=Client();
-        string url=$"https://github.com/{Repository}/releases/download/v{Version}/{Setup}";
+        string url=$"https://github.com/{Repository}/releases/download/v{Version}/{(aura?AuraFile:Setup)}";
         using var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
         response.EnsureSuccessStatusCode();
         if(response.RequestMessage?.RequestUri?.Scheme!="https") throw new InvalidDataException();
@@ -88,11 +126,11 @@ sealed record Update(Version Version, long Size, string Digest)
                 || !ready() || !Installed) throw new InvalidOperationException();
             token.ThrowIfCancellationRequested();
             using var setup=Process.Start(new ProcessStartInfo(path) {
-                WorkingDirectory=folder,UseShellExecute=false,
-                Arguments="/SILENT /NORESTART /SIMPLESYNCRGBUPDATE=1"
+                WorkingDirectory=folder,UseShellExecute=aura,Verb=aura?"runas":"",
+                Arguments=aura?"/SILENT /NORESTART":"/SILENT /NORESTART /SIMPLESYNCRGBUPDATE=1"
             }) ?? throw new InvalidOperationException();
             await setup.WaitForExitAsync(token);
-            if(setup.ExitCode!=0) throw new InvalidOperationException();
+            if(setup.ExitCode!=0 || (aura && !HasAuraService)) throw new InvalidOperationException();
         } finally {try { File.Delete(path); } catch(IOException) {}}
     }
 

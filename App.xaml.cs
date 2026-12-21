@@ -234,14 +234,84 @@ public partial class App : Application
         group.Children.Add(Line(Labels(name,detail),control));
     }
 
+    void AddSetupHelp(StackPanel group,VendorLight light)
+    {
+        bool aura=light==bridge.Aura;
+        var help=new StackPanel {Spacing=5,Margin=new Thickness(16,0,12,6)};
+        var text=Hint("");
+        help.Children.Add(text);
+        var (title,url)=light==bridge.Corsair
+            ? ("Get iCUE","https://www.corsair.com/us/en/s/icue")
+            : aura ? ("Get Armoury Crate","https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/")
+            : ("Get Razer Synapse","https://www.razer.com/synapse-4");
+        var link=new HyperlinkButton {Content=title,NavigateUri=new Uri(url),Padding=new Thickness(0)};
+        var install=new Button {Content="Set up direct ASUS lighting"};
+        help.Children.Add(link);
+        help.Children.Add(install);
+        group.Children.Add(help);
+        bool installing=false,serviceDetected=false;
+        string? feedback=null;
+        void Render()
+        {
+            if(!light.Enabled){help.Visibility=Visibility.Collapsed;return;}
+            bool missing=light.Devices?.Items.Length==0;
+            if(aura && !serviceDetected) serviceDetected=Update.HasAuraService;
+            bool needsService=aura && !serviceDetected;
+            if(!missing && !needsService && !installing){help.Visibility=Visibility.Collapsed;return;}
+            help.Visibility=Visibility.Visible;
+            bool hasSdk=aura && Update.HasAuraSdk;
+            bool canInstall=needsService && hasSdk && Update.Installed;
+            install.Visibility=canInstall?Visibility.Visible:Visibility.Collapsed;
+            link.Visibility=hasSdk?Visibility.Collapsed:Visibility.Visible;
+            text.Text=feedback ?? (light==bridge.Corsair
+                ? "Keep iCUE running, allow SimpleSyncRGB when prompted and turn off Device Memory Mode."
+                : !aura ? "Keep Chroma Apps enabled in Synapse and allow SimpleSyncRGB."
+                : canInstall ? "For smooth fades, waves and individual devices, add the optional ASUS lighting service."
+                : !hasSdk ? "Install or update Armoury Crate with Aura Sync, then reopen SimpleSyncRGB."
+                : "Choose a colour to connect your ASUS devices.");
+        }
+        install.Click+=async (_,_)=>{
+            if(installing || updating || quitting) return;
+            installing=true;
+            install.IsEnabled=false;
+            try {
+                var prompt=new ContentDialog{XamlRoot=window.Content.XamlRoot,Title="Set up direct ASUS lighting?",
+                    Content="SimpleSyncRGB will download and verify the 2 MB DeskLink Aura service. Windows will ask for administrator approval. The service runs in the background and controls ASUS lighting for this account.",
+                    PrimaryButtonText="Install service",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
+                if(await prompt.ShowAsync()!=ContentDialogResult.Primary || quitting) return;
+                feedback="Downloading and verifying ASUS lighting support…";
+                Render();
+                await Update.InstallAura(cancel.Token);
+                feedback=null;
+                if(!quitting && light.State?.Controlled==true) await Task.Run(light.Rescan);
+            } catch(System.ComponentModel.Win32Exception ex) when(ex.NativeErrorCode==1223) {
+                feedback="Setup cancelled. You can try again whenever you’re ready.";
+            } catch {feedback="Couldn’t finish ASUS setup. Check your connection and try again.";}
+            finally {
+                installing=false;
+                if(!quitting){install.IsEnabled=true;Render();Refresh();}
+            }
+        };
+        sections.Add(Render);
+    }
+
     UIElement Panel()
     {
 
         var stack=new StackPanel {Spacing=10,Margin=new Thickness(24,18,24,26)};
         stack.Children.Add(new TextBlock {Text="SimpleSyncRGB",Style=(Style)Resources["TitleTextBlockStyle"]});
-        stack.Children.Add(Editor());
-        stack.Children.Add(status);
-        stack.Children.Add(new TextBlock {Text="Lighting systems",FontSize=18,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
+        bool NoSystems()=>!bridge.DynamicEnabled && !bridge.Corsair.Enabled && !bridge.Razer.Enabled && !bridge.Aura.Enabled;
+        bool firstChoice=NoSystems();
+        var welcome=Labels("Choose your lighting systems",
+            "Turn on the brands you use, then choose a colour or effect. Your other lights stay as they are.");
+        stack.Children.Add(welcome);
+        sections.Add(()=>welcome.Visibility=NoSystems()
+            ? Visibility.Visible : Visibility.Collapsed);
+        var editor=Editor();
+        if(!firstChoice){stack.Children.Add(editor);stack.Children.Add(status);}
+        var systemsTitle=new TextBlock {Text="Lighting systems",FontSize=18,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
+        stack.Children.Add(systemsTitle);
+        sections.Add(()=>systemsTitle.Visibility=welcome.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible);
         var lighting=new StackPanel {Spacing=5};
         var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
         swatch.VerticalAlignment=VerticalAlignment.Center;
@@ -294,6 +364,7 @@ public partial class App : Application
             };
             lighting.Children.Add(item);
             if(light.Devices is not { } devices) return;
+            AddSetupHelp(lighting,light);
             var list=new StackPanel {Spacing=6};
             var picker=new Expander {Content=list,HorizontalAlignment=HorizontalAlignment.Stretch,
                 HorizontalContentAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(12,0,0,4)};
@@ -338,6 +409,7 @@ public partial class App : Application
         AddLighting("ASUS Aura",bridge.Aura);
 
         stack.Children.Add(lighting);
+        if(firstChoice){stack.Children.Add(editor);stack.Children.Add(status);}
         var connect=new StackPanel {Margin=new Thickness(0,8,0,0)};
         var startup=new ComboBox {Width=165};
         startup.Items.Add("Off");
