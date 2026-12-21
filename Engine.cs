@@ -126,7 +126,7 @@ sealed class Engine
         if(WindowsLight() is {} w) return new(w.Enabled,w.Level,w.R,w.G,w.B,true);
         return rows.FirstOrDefault(s=>s!=null);
     }
-    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,light=WindowsLight(),fadeMs=FadeMs,dynamicEnabled=DynamicEnabled};
+    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,auraStatus=Aura.Status,light=WindowsLight(),fadeMs=FadeMs,dynamicEnabled=DynamicEnabled};
 
     public async Task<int> Manual(string body,bool vendorsOnly)
     {

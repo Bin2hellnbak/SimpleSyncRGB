@@ -277,6 +277,13 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         if(driver is not IReconnectableRgb sdk) {
             if(Environment.TickCount64<retryAt) return;
             try {
+                // Reopen only the ASUS pipe. A fresh session calls SwitchMode
+                // again. Keep the requested colour, selections and lock state.
+                if(appliedRevision!=null && driver is AuraDriver aura && aura.ProfileReplaced()) {
+                    await aura.Release();
+                    ResetOutput();
+                    appliedRevision=null;
+                }
                 if(appliedRevision==null) {
                     await Begin(target,true);
                     appliedRevision=0;

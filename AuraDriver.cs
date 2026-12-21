@@ -60,6 +60,20 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
     volatile string status="Connecting to Aura";
     public string Status=>status;
 
+    // LightingService can reload its black profile after input or unlock while
+    // the same SDK objects still acknowledge every write. Watch metadata only.
+    readonly AuraProfileWatch profile=new();
+    static long ProfileStamp()
+    {
+        try {
+            var file=new FileInfo(ScriptPath);
+            return file.Exists ? file.LastWriteTimeUtc.Ticks : 0;
+        } catch(IOException) {return 0;}
+        catch(UnauthorizedAccessException) {return 0;}
+    }
+
+    internal bool ProfileReplaced()=>Streaming && profile.Changed(ProfileStamp(),Environment.TickCount64);
+
     static int ServiceId(string name="LightingService")
     {
         var processes=Process.GetProcessesByName(name);
@@ -94,6 +108,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         if(updates==null) {
             service=ServiceId();
             directId=ServiceId("DeskLinkAura");
+            profile.Start(ProfileStamp());
             status="Connecting to Aura";
             updates=Queue<Output>();
             cancel=new();
@@ -263,6 +278,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         cancel=null;
         updates=null;
         pump=null;
+        status="Connecting to Aura";
     }
 
     // The generic Aura SDK starts every installed memory HAL even when the
@@ -354,5 +370,24 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                 try {if(ReadScript().Trim()==last.Trim()) Apply(service,original);} catch {}
             }
         }
+    }
+}
+
+// Ignore a temporarily missing profile during replacement. If a second change
+// arrives during the cooldown, handle the latest one when it expires.
+sealed class AuraProfileWatch
+{
+    long observed;
+    long retryAfter;
+    public void Start(long stamp)=>observed=stamp;
+
+    public bool Changed(long stamp,long now)
+    {
+        if(stamp==0) return false;
+        if(observed==0) observed=stamp;
+        if(stamp==observed || now<retryAfter) return false;
+        observed=stamp;
+        retryAfter=now+30000;
+        return true;
     }
 }

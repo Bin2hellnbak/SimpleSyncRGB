@@ -3,6 +3,23 @@ using Microsoft.Win32;
 using System.Text.Json;
 
 void Check(bool ok) { if (!ok) throw new Exception("Check failed"); }
+if(args.Contains("--check-updates")){
+    var live=await Update.Check(CancellationToken.None);
+    Console.WriteLine($"Verified release metadata for {live?.Version} ({live?.Size} bytes)");
+    return;
+}
+await UpdateTests.Run();
+var watch=new AuraProfileWatch();
+watch.Start(100);
+Check(!watch.Changed(100,1000) && !watch.Changed(0,1500));
+Check(watch.Changed(200,2000));
+watch.Start(200);
+Check(!watch.Changed(201,3000) && !watch.Changed(202,30000));
+Check(watch.Changed(202,32000) && !watch.Changed(202,64000));
+watch.Start(0);
+Check(!watch.Changed(0,65000) && !watch.Changed(300,66000));
+Console.WriteLine("ASUS profile replacement, missing file and recovery cooldown passed");
+if(args.Contains("--update-tests")) return;
 Check(Lighting.Path.StartsWith(@"Software\DeskLinkTest_"));
 try {
     using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);

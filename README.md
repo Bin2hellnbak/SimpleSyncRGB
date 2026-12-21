@@ -8,6 +8,10 @@ A standalone WinUI 3 tray app for Windows 11 x64. Control a PC's lighting locall
 2. Open SimpleSyncRGB from Start. Enable a lighting system and choose a colour. Expand Devices to select individual devices or rescan. Allow SimpleSyncRGB in iCUE and Chroma Apps if prompted. Turn off Device Memory Mode for Corsair devices.
 3. Close the window to keep the tray app running. Right-click the icon to open or exit it. Standard startup uses Windows sign-in. High priority uses a normal-permission sign-in task without a delay. Off disables automatic startup.
 
+### Updates
+
+The installed app checks GitHub 30 seconds after launch and daily. Open SimpleSyncRGB to check manually, turn off automatic checks or approve a new version. Updates require confirmation and restart the app in the tray. Existing settings stay in place. The installer downloads missing or changed component packs over HTTPS, so fresh installs need internet access. It checks SHA-256 digests against the published release. This trusts the GitHub repository and is not independent code signing. The optional elevated Aura service and DeskLink update separately.
+
 ### Optional DeskLink integration
 
 Exit DeskLink 2.22.3 or earlier before first launch. The app copies only existing lighting preferences from the previous DeskLink installation once. Install [DeskLink 2.23 or later](https://github.com/Bin2hellnbak/DeskLink/releases/latest) and enable **RGB → Control SimpleSyncRGB** for the existing PC RGB light in Home Assistant. Both apps run independently. Keep both running for remote control. When starting alongside DeskLink, SimpleSyncRGB allows up to 20 seconds for offline colour replay. Local controls take priority over the startup wait.
@@ -18,7 +22,7 @@ The local named pipe accepts only lighting requests from the same Windows accoun
 
 - Corsair iCUE uses the official SDK with device and LED enumeration. iCUE must stay running.
 - Razer Chroma uses the local Chroma SDK with direct O11 Dynamic Razer Edition support. Allow the app in Synapse.
-- For direct ASUS motherboard, GPU and supported peripheral lighting, install **SimpleSyncRGB-Aura-Setup.exe** from the same release. This separate optional installer requires administrator approval. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies.
+- For direct ASUS motherboard, GPU and supported peripheral lighting, install **SimpleSyncRGB-Aura-Setup.exe** from the same release. This separate optional installer requires administrator approval. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies. If LightingService replaces its saved profile while direct control is active, SimpleSyncRGB reconnects ASUS independently during its regular health check. Retries are limited to avoid repeated device scans.
 - Windows Dynamic Lighting is optional. Enabling it allows changes to Windows lighting settings for solid colours and power. Animated effects use vendor drivers. Windows settings use undocumented registry values and depend on hardware support.
 
 ### Lighting fades

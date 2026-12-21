@@ -25,6 +25,9 @@ WizardStyle=modern
 OutputBaseFilename=SimpleSyncRGB-Setup-x64
 Compression=lzma2/fast
 SolidCompression=yes
+#ifdef Packs
+ArchiveExtraction=full
+#endif
 CloseApplications=no
 RestartApplications=no
 SetupMutex=SimpleSyncRGB.Setup.5DBD4299
@@ -35,7 +38,13 @@ VersionInfoDescription=SimpleSyncRGB for Windows
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
+#ifdef Packs
+#include AddBackslash(Packs) + "files.iss"
+Source: "{#Payload}\SimpleSyncRGB.*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion
+Source: "{#Payload}\App.xbf"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "{#Payload}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs
+#endif
 
 [Icons]
 Name: "{userprograms}\SimpleSyncRGB"; Filename: "{app}\SimpleSyncRGB.exe"; WorkingDir: "{app}"
@@ -44,7 +53,14 @@ Name: "{userdesktop}\SimpleSyncRGB"; Filename: "{app}\SimpleSyncRGB.exe"; Workin
 [Run]
 Filename: "{app}\SimpleSyncRGB.exe"; Description: "Open SimpleSyncRGB"; Flags: nowait postinstall skipifsilent
 
+Filename: "{app}\SimpleSyncRGB.exe"; Parameters: "--startup"; Flags: nowait; Check: IsUpdate
+
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:SIMPLESYNCRGBUPDATE|0}') = '1';
+end;
+
 function RegisterWindowMessage(Name: String): Cardinal;
   external 'RegisterWindowMessageW@user32.dll stdcall';
 
@@ -62,9 +78,42 @@ begin
   Result := False;
 end;
 
+#ifdef Packs
+procedure EnsurePack(Name, Version, Digest: String);
+var
+  Lines: TArrayOfString;
+  I: Integer;
+  Target: String;
+begin
+  ExtractTemporaryFile(Name + '.txt');
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\') + Name + '.txt', Lines) then
+    RaiseException('Cannot read component inventory');
+  for I := 0 to GetArrayLength(Lines)-1 do begin
+    Target := ExpandConstant('{app}\') + Copy(Lines[I], 66, MaxInt);
+    if (not FileExists(Target)) or (CompareText(GetSHA256OfFile(Target), Copy(Lines[I],1,64)) <> 0) then begin
+      DownloadTemporaryFile('https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/v' +
+        Version + '/SimpleSyncRGB-' + Name + '.zip', Name + '.zip', Digest, nil);
+      Exit;
+    end;
+  end;
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+#ifdef Packs
+  try
+#include AddBackslash(Packs) + "prepare.iss"
+  except
+    Result := GetExceptionMessage;
+    Exit;
+  end;
+#endif
+  if IsUpdate and (not CheckForMutexes('Local\SimpleSyncRGB.Lighting')) then begin
+    Result := 'SimpleSyncRGB has already closed. Reopen it and check for updates again.';
+    Exit;
+  end;
   if not StopSimpleSyncRGB() then
     Result := 'Please right-click the SimpleSyncRGB tray icon, select Exit and retry.';
 end;

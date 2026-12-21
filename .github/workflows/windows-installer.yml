@@ -23,6 +23,25 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Find reusable components
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $release = gh release view --json tagName,assets | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot identify previous release' }
+          if ('SimpleSyncRGB-packs.json' -in $release.assets.name) {
+            gh release download $release.tagName --pattern SimpleSyncRGB-packs.json
+            if ($LASTEXITCODE) { throw 'Cannot read previous release inventory' }
+            $previous = Get-Content SimpleSyncRGB-packs.json -Raw | ConvertFrom-Json -AsHashtable
+            foreach ($key in 'runtime','winui') {
+              $pack = $previous[$key]
+              if ($pack.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid component version' }
+              $assets = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v$($pack.version)" --jq '.assets' | ConvertFrom-Json
+              if ($LASTEXITCODE) { throw 'Cannot verify component source' }
+              $asset = $assets | Where-Object name -eq "SimpleSyncRGB-$key.zip"
+              if ($asset.digest -ne "sha256:$($pack.hash)") { throw 'Component digest mismatch' }
+            }
+          }
       - name: Build per-user installer
         run: |
           $version = (Get-Content installer/release.txt -Raw).Trim()
@@ -33,14 +52,24 @@ jobs:
           if ((Get-FileHash $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Unexpected compiler checksum' }
           $p = Start-Process $setup -ArgumentList "/PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=$compiler" -Wait -PassThru
           if ($p.ExitCode) { throw 'Compiler setup failed' }
-          ./installer/build.ps1 -Compiler "$compiler\ISCC.exe"
-          dotnet build tests -c Release
-          if ($LASTEXITCODE) { throw 'Test build failed' }
+          $options = @{}
+          if (Test-Path SimpleSyncRGB-packs.json) { $options.Previous = 'SimpleSyncRGB-packs.json' }
+          ./installer/build.ps1 -Compiler "$compiler\ISCC.exe" -Online @options
+          dotnet run --project tests -- --update-tests
+          if ($LASTEXITCODE) { throw 'Update tests failed' }
           $asset = 'bin/Setup/SimpleSyncRGB-Setup-x64.exe'
           "$((Get-FileHash $asset).Hash)  SimpleSyncRGB-Setup-x64.exe" | Set-Content "$asset.sha256" -Encoding ascii
+          @{
+            tag_name = "v$version"
+            prerelease = $false
+            draft = $false
+            assets = @(@{name='SimpleSyncRGB-Setup-x64.exe';size=(Get-Item $asset).Length;digest="sha256:$((Get-FileHash $asset).Hash)"})
+          } | ConvertTo-Json -Depth 4 -Compress | Set-Content bin/Setup/SimpleSyncRGB-update.json -Encoding utf8NoBOM
       - name: Publish installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content installer/release.txt -Raw).Trim()
-          gh release create "v$version" bin/Setup/SimpleSyncRGB-Setup-x64.exe bin/Setup/SimpleSyncRGB-Setup-x64.exe.sha256 bin/Setup/SimpleSyncRGB-Aura-Setup.exe bin/Setup/SimpleSyncRGB-Aura-Setup.exe.sha256 --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Install SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. For direct ASUS lighting, also install SimpleSyncRGB-Aura-Setup.exe. Existing DeskLink Aura installations are compatible."
+          $assets = @(Get-ChildItem bin/Setup -File | ForEach-Object FullName)
+          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Run SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. Internet access required for new or changed components. The installer verifies and reuses existing components. SimpleSyncRGB checks for updates and asks before installing. Optional direct ASUS lighting uses the separate SimpleSyncRGB-Aura-Setup.exe. Existing DeskLink Aura services remain compatible. Installer is unsigned. Component archives are for Setup only."
+          if ($LASTEXITCODE) { throw 'Release failed' }

@@ -1,4 +1,4 @@
-param([string]$Compiler = 'ISCC.exe', [string]$Output = 'bin\Setup')
+param([string]$Compiler = 'ISCC.exe', [string]$Output = 'bin\Setup', [switch]$Online, [string]$Previous)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
@@ -12,7 +12,13 @@ try {
     foreach ($file in @('SimpleSyncRGB.exe','SimpleSyncRGB.pri','App.xbf','SimpleSyncRGB.ico','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.UI.pri')) {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Missing $file" }
     }
-    & $Compiler /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$payload" "$PSScriptRoot\SimpleSyncRGB.iss"
+    $options=@()
+    if($Online){
+        if(Get-ChildItem $out -Filter 'SimpleSyncRGB-*.zip'){throw 'Use an empty online output directory'}
+        $stage=& "$PSScriptRoot\packs.ps1" -Payload $payload -Output $out -Version $version -Previous $Previous
+        $options+=("/DPacks=$stage")
+    }
+    & $Compiler @options /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$payload" "$PSScriptRoot\SimpleSyncRGB.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
     Get-FileHash (Join-Path $out 'SimpleSyncRGB-Setup-x64.exe')
     # Compile the isolated Aura service against Windows' built-in .NET Framework.
