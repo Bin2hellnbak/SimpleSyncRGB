@@ -1,0 +1,449 @@
+using SimpleSyncRGB;
+using Microsoft.Win32;
+using System.Text.Json;
+
+void Check(bool ok) { if (!ok) throw new Exception("Check failed"); }
+Check(Lighting.Path.StartsWith(@"Software\DeskLinkTest_"));
+try {
+    using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
+    using var device=root.CreateSubKey(@"Devices\Mock");
+    foreach(var k in new[]{root,device})
+        foreach(var name in new[]{"AmbientLightingEnabled","Brightness","Color","UseSystemAccentColor","EffectType"})
+            k.SetValue(name,1);
+    Lighting.Apply("""{"state":"ON","brightness":72,"color":{"r":23,"g":197,"b":250}}""");
+    Check(Lighting.Read()==new Light(true,72,23,197,250,false,0));
+    Check((int)device.GetValue("Color")! == unchecked((int)0xfffac517));
+    Console.WriteLine(Lighting.Read());
+    foreach(var bad in new[]{"{}", "[]", """{"state":"OFF","brightness":101}""", """{"color":{"r":-1}}""", """{"state":"toggle"}"""}) {
+        bool rejected=false;
+        try { Lighting.Apply(bad); } catch {rejected=true;}
+        Check(rejected && Lighting.Read().Enabled);
+    }
+    Lighting.Apply("""{"state":"OFF"}""");
+    Check(Lighting.Read()==new Light(false,72,23,197,250,false,0));
+    Console.WriteLine("Passed");
+} finally { Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false); }
+var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
+var legacyFolder=Path.Combine(migration,"old");
+var fresh=Path.Combine(migration,"new");
+Directory.CreateDirectory(legacyFolder);
+File.WriteAllText(Path.Combine(legacyFolder,"icue.enabled"),"1");
+File.WriteAllText(Path.Combine(legacyFolder,"identity.bin"),"test");
+File.WriteAllText(Path.Combine(legacyFolder,"dynamic.disabled"),"1");
+Engine.Import(fresh,legacyFolder);
+Check(File.Exists(Path.Combine(fresh,"icue.enabled")) && File.Exists(Path.Combine(fresh,"dynamic.disabled")));
+Check(!File.Exists(Path.Combine(fresh,"identity.bin")));
+File.Delete(Path.Combine(fresh,"icue.enabled"));
+Engine.Import(fresh,legacyFolder);
+Check(!File.Exists(Path.Combine(fresh,"icue.enabled")));
+Directory.Delete(migration,true);
+Console.WriteLine("One-time RGB-only migration passed");
+var taskXml=System.Xml.Linq.XDocument.Parse(SignIn.Preview());
+string? Field(string key)=>taskXml.Descendants().FirstOrDefault(x=>x.Name.LocalName==key)?.Value;
+Check(Field("Command")==Environment.ProcessPath && Field("Arguments")=="--startup");
+Check(Field("LogonTrigger")!=null && Field("Delay")==null);
+Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
+Check(Field("ExecutionTimeLimit")=="PT0S");
+Console.WriteLine("Silent logon task XML and least privilege checks passed");
+
+Check(AuraDriver.Hsl(0)==(0,0,0) && AuraDriver.Hsl(0xFFFFFF)==(0,0,1));
+Check(AuraDriver.Hsl(0xFFFF00)==(0.5,1,0.5));
+string[] kinds=["Mainboard_Master","VGA card","DRAM","AddressableStrip"];
+var inventory="<root><devicelist>"+string.Concat(kinds.Select(k=>$"<device><type>{k}</type><model>test</model></device>"))+"</devicelist></root>";
+var fixture="<root><header>AURA_3.0</header><app>AuraSync</app><viewport>"+
+    string.Concat(kinds.Select((k,i)=>$"<group key='StaticSingleEff{i}'><device><type>{k}</type><model>test</model></device></group>"))+
+    "</viewport><effectList>"+string.Concat(kinds.Select((_,i)=>$"<effect key='StaticSingleEff{i}'><initColor><hue>0</hue><saturation>0</saturation><lightness>0</lightness></initColor></effect>"))+
+    "</effectList></root>";
+var painted=AuraDriver.Paint(fixture,inventory,0xff00f2);
+Check(painted.Applied==3);
+Check(System.Xml.Linq.XElement.Parse(painted.Script).Descendants("hue").Select(h=>h.Value).SequenceEqual(["0.824837","0.824837","0","0"]));
+Check(AuraDriver.Paint(fixture,inventory.Replace("VGA card","Disconnected"),0).Applied==1);
+Console.WriteLine("ASUS static colour, board, GPU and excluded DRAM/strip checks passed");
+using(var direct=new MemoryStream(new byte[]{0,0,0,3})) {
+    await AuraDriver.SendDirect(direct,0xAABBCC,CancellationToken.None);
+    Check(direct.ToArray().SequenceEqual(new byte[]{0xCC,0xBB,0xAA,3}));
+}
+foreach(byte partial in new byte[]{0,1,2}) {
+    using var direct=new MemoryStream(new byte[]{0,0,0,partial});
+    try {await AuraDriver.SendDirect(direct,0,CancellationToken.None);throw new Exception("Partial Aura reply accepted");}
+    catch(IOException) {}
+}
+Console.WriteLine("Direct RGB byte order and both-device acknowledgement passed");
+var colorQueue=AuraDriver.Queue<int>();
+var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var delivered=new List<int>();
+var drain=AuraDriver.Drain(colorQueue.Reader,async color=>{
+    delivered.Add(color);
+    entered.TrySetResult();
+    await ack.Task;
+});
+colorQueue.Writer.TryWrite(1);
+await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+for(int i=2;i<=100;i++) colorQueue.Writer.TryWrite(i);
+colorQueue.Writer.Complete();
+ack.SetResult();
+await drain.WaitAsync(TimeSpan.FromSeconds(1));
+Check(delivered.SequenceEqual([1,100]));
+Console.WriteLine("Aura burst coalescing and immediate reply handling passed");
+
+var mock=new FakeRgb();
+var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{},fadeMs:0);
+try {
+    await rgb.Enable(true);
+    const string solid="""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""";
+    Check(await rgb.Command(solid,()=>false)==403 && mock.Last==null);
+    Check(await rgb.Command(solid,()=>true)==204 && mock.Last==0x320080);
+    mock.Last=0;
+    await rgb.Tick();
+    Check(mock.Last==0); // Single-write drivers must stay idle.
+    mock.RefreshSolid=true;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    await rgb.Suspend(locked:true);
+    await rgb.Tick();
+    mock.Last=123;
+    await rgb.Tick();
+    Check(mock.Last==0);
+    await rgb.Wake();
+    Check(mock.Last==0x320080);
+    Check(await rgb.Command("""{"state":"OFF"}""",()=>true)==204 && mock.Last==0);
+    mock.Last=123;
+    await rgb.Tick();
+    Check(mock.Last==0);
+    mock.RefreshSolid=false;
+    Check(await rgb.Command("""{"state":"ON"}""",()=>true)==204 && mock.Last==0x320080);
+    Check(await rgb.Command("""{"release":true}""",()=>true)==204 && mock.Last==null);
+    mock.Fail=true;
+    Check(await rgb.Command(solid,()=>true)==409 && rgb.State!.Controlled);
+    mock.Fail=false;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    await rgb.Close();
+    await rgb.Resume();
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    mock.Fail=true;
+    await rgb.Tick();
+    Check(mock.Last==null && rgb.State!.Controlled);
+    mock.Fail=false;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+} finally {await rgb.Enable(false);}
+Check(Chroma.Validate("http://localhost:60655/chromasdk").Length>0);
+foreach(var url in new[]{"http://localhost:1234/other","http://localhost:80/chromasdk","http://example.org:6555/chromasdk","http://localhost:1234/chromasdk?x"})
+{
+    try {Chroma.Validate(url);throw new Exception("Unexpected Chroma address accepted");}
+    catch(IOException){}
+}
+Console.WriteLine("RGB opt-in, brightness, off, release, validation and failure checks passed");
+
+var sdk=new ReconnectingRgb();
+var lamp=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRecovery"+Guid.NewGuid().ToString("N")),sdk,()=>{},fadeMs:0);
+try {
+    await lamp.Enable(true);
+    Check(await lamp.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
+    sdk.Online=false;
+    sdk.Last=null;
+    await lamp.Tick();
+    Check(lamp.State!.Enabled && lamp.State.Controlled && sdk.Listening && sdk.Writes==1);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0x320080 && sdk.Writes==2);
+    await lamp.Tick();
+    Check(sdk.Writes==2);
+    sdk.Revision++; // A fast restart between ticks, or a later device arrival.
+    await lamp.Tick();
+    Check(sdk.Writes==3 && sdk.Last==0x320080);
+    sdk.Online=false;
+    Check(await lamp.Command("""{"state":"OFF"}""",()=>true)==409);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0 && !lamp.State.Enabled);
+    sdk.Online=false;
+    Check(await lamp.Command("""{"state":"ON","brightness":100}""",()=>true)==409);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0x6400FF);
+    Check(await lamp.Command("""{"release":true}""",()=>true)==204);
+    sdk.Revision++;
+    await lamp.Tick();
+    Check(sdk.Last==null && !sdk.Listening);
+    Check(await lamp.Command("""{"state":"ON"}""",()=>true)==204);
+    await lamp.Enable(false);
+    sdk.Revision++;
+    await lamp.Tick();
+    Check(sdk.Last==null && !sdk.Listening);
+} finally {await lamp.Enable(false);}
+Console.WriteLine("iCUE recovery, quick restart, device arrival, pending commands and release passed");
+
+var bootFlag=Path.Combine(Path.GetTempPath(),"DeskLinkBoot"+Guid.NewGuid().ToString("N"));
+var cold=new ReconnectingRgb();
+VendorLight Restart()=>new(bootFlag,cold,()=>{},fadeMs:0);
+var boot=Restart();
+try {
+    await boot.Enable(true);
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening); // Legacy enabled flag, no override.
+    Check(await boot.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
+    await boot.Close();
+    cold.Online=false;
+    var rgbReady=new TaskCompletionSource();
+    boot=new(bootFlag,cold,()=>{},rgbReady.Task,fadeMs:0);
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && boot.State!.Controlled);
+    rgbReady.SetResult();
+    await boot.Tick();
+    Check(cold.Listening && cold.Last==null && boot.State!.Controlled);
+    await boot.Tick();
+    cold.Online=true;
+    cold.Revision++;
+    await boot.Tick();
+    Check(cold.Last==0x320080);
+    await boot.Close();
+    boot=new(bootFlag,cold,()=>{},new TaskCompletionSource().Task,fadeMs:0);
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening);
+    await boot.Command("""{"state":"ON","color":{"r":0,"g":255,"b":0}}""",()=>true);
+    await boot.Tick();
+    Check(cold.Last==0x008000);
+    await boot.Command("""{"state":"OFF"}""",()=>true);
+    await boot.Close();
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(cold.Last==0 && !boot.State!.Enabled && boot.State.Level==50);
+    await boot.Command("""{"state":"ON"}""",()=>true);
+    Check(cold.Last==0x008000);
+    await boot.Command("""{"release":true}""",()=>true);
+    await boot.Close();
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && !boot.State!.Controlled);
+    File.WriteAllText(bootFlag,"broken JSON");
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening);
+    await boot.Command("""{"state":"ON"}""",()=>true);
+    await boot.Enable(false);
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && !boot.Enabled);
+} finally {await boot.Enable(false);}
+Console.WriteLine("Cold boot before iCUE, off, release, corrupt state and disabled recovery passed");
+
+Check(Rainbow.Color(0,100)==255 && Rainbow.Color(512,100)==0xff00 && Rainbow.Color(1024,100)==0xff0000);
+Check(Rainbow.Color(-1,50)==Rainbow.Color(1535,50) && Rainbow.Color(0,50)==128);
+Check(Icue.StripOffsets([60,40,20,160,180,200]).SequenceEqual([1024,512,0,0,512,1024]));
+for(int row=0;row<4;row++) {
+    var report=O11Wave.Report(row,0,50);
+    Check(report.Length==91 && report[8]==3 && report[11]==row && report[13]==15);
+    if(row==0) Check(report[29]==128 && report[30]==0 && report[31]==0);
+    Check(report.Skip(3).Take(87).Aggregate(0,(a,b)=>a^b)==0);
+    Check(Enumerable.Range(0,16).Select(i=>BitConverter.ToString(report,14+i*3,3)).Distinct().Count()==11);
+}
+var paths=Enumerable.Range(0,4).SelectMany(r=>Enumerable.Range(0,16).Select(c=>O11Wave.Distance(r,c))).ToArray();
+for(int pixel=0;pixel<44;pixel++) Check(paths.Count(v=>v==pixel)==(pixel<24 ? 1 : 2));
+Check(O11Wave.Distance(0,5)==0 && O11Wave.Distance(3,0)==23);
+Check(O11Wave.Distance(3,6)==24 && O11Wave.Distance(3,11)==24);
+Check(O11Wave.Distance(0,10)==43 && O11Wave.Distance(0,15)==43);
+Check(O11Wave.Report(4,0,100)[11]==8);
+var caseAck=O11Wave.Report(3,0,0,0xFF0000);
+Check(!O11Wave.Displaced(caseAck,0xFF3B00));
+caseAck[1]=2;
+Check(O11Wave.Displaced(caseAck,0xFF3B00));
+Check(!O11Wave.Displaced(caseAck,0xFF0000));
+caseAck[60]=42;
+Check(O11Wave.Displaced(caseAck,0xFF0000));
+caseAck[13]=255;
+Check(!O11Wave.Displaced(caseAck,0xFF0000));
+foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
+    var packet=O11Wave.Solid(solid);
+    Check(packet.Length==91 && packet[6]==9 && packet[7]==15 && packet[8]==2);
+    Check(packet[9]==0 && packet[10]==0 && packet[11]==1 && packet[14]==1);
+    Check(packet[15]==(byte)solid && packet[16]==(byte)(solid>>8) && packet[17]==(byte)(solid>>16));
+    Check(packet.Skip(3).Take(87).Aggregate(0,(a,b)=>a^b)==0);
+    packet[1]=2;
+    Check(!O11Wave.Displaced(packet,solid) && O11Wave.Displaced(packet,solid^1));
+    for(int row=0;row<4;row++) {
+        var frame=O11Wave.Report(row,777,0,solid);
+        for(int col=0;col<16;col++) {
+            int index=14+col*3;
+            Check((frame[index] | frame[index+1]<<8 | frame[index+2]<<16)==solid);
+        }
+    }
+}
+await DeviceChecks.Run();
+var keys=(int[][])Chroma.Grid("keyboard",0,100);
+Check(keys.Length==6 && keys[0].Length==22 && keys[0].Distinct().Count()==22 && keys[0].SequenceEqual(keys[5]));
+using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {
+    await AuraDriver.SendDirect(frame,AuraDriver.Pack(1024,80),CancellationToken.None,true);
+    Check(frame.ToArray().SequenceEqual(new byte[]{0,4,80,1,3}));
+}
+var animDriver=new ReconnectingRgb();
+int notifications=0;
+var anim=new VendorLight(bootFlag+"-animation",animDriver,()=>notifications++,fadeMs:0);
+try {
+    await anim.Enable(true);
+    await anim.Command("""{"state":"ON","effect":"cycle"}""",()=>true);
+    int before=notifications;
+    await Task.Delay(300);
+    Check(animDriver.Writes>=3 && before==notifications);
+    await anim.Command("""{"state":"OFF"}""",()=>true);
+    await Task.Delay(120);
+    Check(animDriver.Last==0);
+    await anim.Command("""{"state":"ON","effect":"wave","brightness":35}""",()=>true);
+    await anim.Close();
+    await anim.Resume();
+    await anim.Tick();
+    Check(anim.State!.Effect=="wave" && anim.State.Level==35);
+    await anim.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
+    await Task.Delay(120);
+    Check(anim.State!.Effect=="solid" && animDriver.Last==89);
+} finally {await anim.Enable(false);}
+Console.WriteLine("Rainbow tick, brightness, grid, wave transport, persistence and solid restore passed");
+
+Check(AuraDriver.BlendPacket(0x332211,1024,75).SequenceEqual(new byte[]{17,34,51,0,4,75}));
+var half=new LightFrame(0xff,0).Blend(new(0,100),0.5);
+Check(half==new LightFrame(128,50) && Rainbow.Overlay(half.Color,512,half.Wave)==0x8080);
+Check(Rainbow.Overlay(half.Color,0,half.Wave)==255);
+Check(new LightFrame(255,0).Blend(new(0xff0000,0),.5)==new LightFrame(0x800080,0));
+var fadeDriver=new ReconnectingRgb();
+var fadeLamp=new VendorLight(bootFlag+"-fade",fadeDriver,()=>{},fadeMs:400);
+try {
+    await fadeLamp.Enable(true);
+    await fadeLamp.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
+    Check(fadeDriver.Last==0 && fadeLamp.State!.Color==255);
+    await Task.Delay(180);
+    Check(fadeDriver.Last is >0 and <255);
+    int prior=fadeDriver.Last!.Value;
+    await fadeLamp.Command("""{"state":"ON","color":{"r":0,"g":0,"b":255}}""",()=>true);
+    Check(fadeDriver.Last>=prior && fadeDriver.Last<256);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+    int stable=fadeDriver.Writes;
+    await Task.Delay(100);
+    Check(fadeDriver.Writes==stable);
+    await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
+    await Task.Delay(170);
+    Check(fadeDriver.Last is >0 and <0xff0000);
+    await Task.Delay(400);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.Command("""{"state":"ON"}""",()=>true);
+    await fadeLamp.Close();
+    await fadeLamp.Resume();
+    await fadeLamp.Tick();
+    Check(fadeDriver.Last==0);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+    fadeDriver.Revision++;
+    await fadeLamp.Tick();
+    Check(fadeDriver.Last==0);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+    var saved=fadeLamp.State;
+    await fadeLamp.Suspend();
+    Check(fadeDriver.Last==0 && fadeLamp.State==saved);
+    int writes=fadeDriver.Writes;
+    await fadeLamp.Tick();
+    Check(fadeDriver.Writes==writes);
+    await fadeLamp.Command("""{"color":{"r":255,"g":0,"b":0}}""",()=>true);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.PrepareWake();
+    await fadeLamp.Wake();
+    await Task.Delay(175);
+    Check(fadeDriver.Last is >0 and <255);
+    await fadeLamp.Wake();
+    await Task.Delay(400);
+    Check(fadeDriver.Last==255);
+    await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
+    await fadeLamp.Suspend();
+    await fadeLamp.PrepareWake();
+    await fadeLamp.Wake();
+    Check(fadeDriver.Last==0 && fadeLamp.State?.Enabled==false);
+    Console.WriteLine("Suspend, wake, queued changes, duplicate resume and off state passed");
+    Console.WriteLine($"Windows session lock flag: {WindowsSession.Locked()}");
+    bool lockAtWake=false;
+    var sessionLights=new SessionLighting(()=>lockAtWake,fadeLamp);
+    await sessionLights.Change(session:true);
+    await sessionLights.Change(session:false);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.Command("""{"state":"ON"}""",()=>true);
+    await Task.Delay(540);
+    Check(fadeDriver.Last==255);
+    var darkening=sessionLights.Change(request:true);
+    await Task.Delay(180);
+    Check(fadeDriver.Last is >0 and <255);
+    await darkening;
+    Check(fadeDriver.Last==0);
+    await sessionLights.Change(session:true);
+    await sessionLights.Change(request:false);
+    await sessionLights.Change(session:true);
+    await fadeLamp.Command("""{"color":{"r":0,"g":255,"b":0}}""",()=>true);
+    fadeDriver.Revision++;
+    await fadeLamp.Tick();
+    Check(fadeDriver.Last==0 && fadeLamp.State?.Color==0xff00);
+    await sessionLights.Change(sleep:true);
+    await sessionLights.Change(sleep:false);
+    await sessionLights.Change(sleep:false);
+    await Task.Delay(500);
+    Check(fadeDriver.Last==0);
+    await sessionLights.Change(session:false);
+    await Task.Delay(170);
+    Check(fadeDriver.Last is >0 and <0xff00);
+    await Task.Delay(400);
+    Check(fadeDriver.Last==0xff00);
+    await sessionLights.Change(sleep:true);
+    lockAtWake=true;
+    await sessionLights.Change(sleep:false);
+    await Task.Delay(520);
+    Check(fadeDriver.Last==0);
+    await sessionLights.Change(session:false);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff00);
+    await sessionLights.Change(sleep:true);
+    lockAtWake=false;
+    var waking=sessionLights.Change(sleep:false);
+    await Task.Delay(120);
+    await sessionLights.Change(session:true);
+    await waking;
+    await Task.Delay(510);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
+    await sessionLights.Change(session:false);
+    Check(fadeDriver.Last==0);
+    Console.WriteLine("Lock fade, locked reconnect, deferred colour, locked wake, late lock and unlock passed");
+} finally {await fadeLamp.Enable(false);}
+Console.WriteLine("Startup, reconnect, interruption, power, mixed wave and idle fade checks passed");
+
+sealed class ReconnectingRgb : IReconnectableRgb
+{
+    public bool Listening {get;private set;}
+    public bool Online {get;set;}=true;
+    public int Revision {get;set;}
+    public int Writes;
+    public int? Last;
+    public Task Set(int color){
+        Listening=true;
+        if(!Online) throw new IOException();
+        Last=color;
+        Writes++;
+        return Task.CompletedTask;
+    }
+    public Task Release(){Last=null;Listening=false;return Task.CompletedTask;}
+}
+
+sealed class FakeRgb : IRgbDriver
+{
+    public int? Last;
+    public bool RefreshSolid {get;set;}
+    public bool Fail;
+    public Task Check()=>Fail ? Task.FromException(new IOException()) : Task.CompletedTask;
+    public Task Set(int color){if(Fail) throw new IOException(); Last=color;return Task.CompletedTask;}
+    public Task Release(){Last=null;return Task.CompletedTask;}
+}

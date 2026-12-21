@@ -1,0 +1,138 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+using System.Text.Json;
+
+namespace SimpleSyncRGB;
+
+public partial class App
+{
+    readonly DispatcherTimer editTimer=new(){Interval=TimeSpan.FromMilliseconds(85)};
+    Action? updateEditor;
+    static Color Paint(int rgb)=>Color.FromArgb(255,(byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb);
+    static string Hex(Color c)=>$"#{c.R:X2}{c.G:X2}{c.B:X2}";
+    UIElement Editor()
+    {
+        var panel=new StackPanel {Spacing=12};
+        var card=new Border {Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"],
+            Padding=new Thickness(18),CornerRadius=new(12),Child=panel};
+        var power=new ToggleSwitch {OnContent="On",OffContent="Off",MinWidth=90};
+        var preview=new Border {Width=44,Height=44,CornerRadius=new(22),VerticalAlignment=VerticalAlignment.Center};
+        var head=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12};
+        var caption=Labels("Lighting");
+        var detail=Hint("");
+        caption.Children.Add(detail);
+        head.Children.Add(preview);
+        head.Children.Add(caption);
+        panel.Children.Add(Line(head,power));
+        var mode=new ComboBox {ItemsSource=new[]{"Solid","Rainbow cycle","Rainbow wave","Vendor profile"},MinWidth=180};
+        string[] effects=["solid","cycle","wave","profile"];
+        var level=new Slider {Minimum=1,Maximum=100,StepFrequency=1,Value=100,VerticalAlignment=VerticalAlignment.Center};
+        var percent=new TextBlock {MinWidth=42,TextAlignment=TextAlignment.Right};
+        var brightness=Line(level,percent);
+        var colour=new Button {Content="Choose colour",MinWidth=126};
+        var picker=new ColorPicker {IsAlphaEnabled=false,IsAlphaSliderVisible=false,IsAlphaTextInputVisible=false,
+            IsMoreButtonVisible=false,IsColorChannelTextInputVisible=true,IsHexInputVisible=true};
+        var flyout=new Flyout {Content=picker};
+        colour.Flyout=flyout;
+        var palette=new StackPanel {Orientation=Orientation.Horizontal,Spacing=6,VerticalAlignment=VerticalAlignment.Center};
+        var colours=Line(palette,colour);
+        panel.Children.Add(Line(Labels("Effect"),mode));
+        panel.Children.Add(colours);
+        panel.Children.Add(brightness);
+        var names=Microsoft.UI.Xaml.Automation.AutomationProperties.SetName;
+        names(power,"Lighting power");names(mode,"Effect");names(level,"Brightness");
+        var selected=Paint(0xff6500);
+        bool syncing=false,busy=false,dirty=false;
+        void Display() {
+            int value=(int)level.Value;
+            percent.Text=value+"%";
+            bool vendor=mode.SelectedIndex==3;
+            bool rainbow=mode.SelectedIndex is 1 or 2;
+            colours.Visibility=rainbow || vendor?Visibility.Collapsed:Visibility.Visible;
+            brightness.Visibility=vendor?Visibility.Collapsed:Visibility.Visible;
+            detail.Text=vendor?"Managed by device software":!power.IsOn?"Lights off":
+                rainbow?mode.SelectedItem!.ToString():Hex(selected);
+            preview.Opacity=power.IsOn && !vendor?1:.45;
+            if(rainbow) {
+                var gradient=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,1)};
+                int[] stops=[0xff5050,0xffd52d,0x24e58e,0x168aff,0xbe5eff];
+                for(int i=0;i<stops.Length;i++)gradient.GradientStops.Add(new GradientStop{Color=Paint(stops[i]),Offset=i/4d});
+                preview.Background=gradient;
+            } else preview.Background=new SolidColorBrush(vendor?Paint(0x858585):selected);
+            colour.Content=Hex(selected);
+        }
+        void Queue(bool on=true) {
+            if(syncing) return;
+            syncing=true;
+            if(on && mode.SelectedIndex!=3) power.IsOn=true;
+            syncing=false;
+            Display();
+            dirty=true;
+            if(!editTimer.IsEnabled) editTimer.Start();
+        }
+        editTimer.Tick+=async (_,_)=>{
+            if(busy) return;
+            editTimer.Stop();
+            if(!dirty || quitting) return;
+            dirty=false;busy=true;
+            int index=mode.SelectedIndex;
+            var body=index==3 ? """{"release":true}""" : JsonSerializer.Serialize(new {
+                state=power.IsOn?"ON":"OFF",brightness=(int)level.Value,effect=effects[index],
+                color=new {r=selected.R,g=selected.G,b=selected.B}});
+            bool vendorsOnly=index==3 || (power.IsOn && index is 1 or 2);
+            try {
+                int code=await Task.Run(()=>bridge.Manual(body,vendorsOnly));
+                status.Text=code switch {
+                    204=>"",404=>vendorsOnly?"Enable a vendor below to use this effect.":"Enable a lighting system below.",
+                    _=>"Some devices are reconnecting. Check their status below."};
+            } catch {status.Text="Could not apply lighting. Check the device settings below.";}
+            finally {busy=false;Refresh();}
+        };
+        void Choose(Color c) {
+            if(syncing) return;
+            selected=c;
+            syncing=true;mode.SelectedIndex=0;syncing=false;
+            Queue();
+        }
+        foreach(int value in new[]{0xff3f00,0xff3057,0xffba32,0x27dc87,0x00c6ff,0x2563ff,0x9d54ff,0xffffff}) {
+            Color c=Paint(value);
+            var chip=new Button {Width=30,Height=30,MinWidth=0,Padding=new Thickness(0),CornerRadius=new(15),
+                Content=new Border {Width=23,Height=23,CornerRadius=new(12),Background=new SolidColorBrush(c)}};
+            names(chip,Hex(c));ToolTipService.SetToolTip(chip,Hex(c));
+            chip.Click+=(_,_)=>Choose(c);
+            palette.Children.Add(chip);
+        }
+        flyout.Opening+=(_,_)=>{syncing=true;picker.Color=selected;syncing=false;};
+        picker.ColorChanged+=(_,e)=>{if(flyout.IsOpen) Choose(e.NewColor);};
+        power.Toggled+=(_,_)=>{
+            if(syncing) return;
+            if(mode.SelectedIndex==3){syncing=true;mode.SelectedIndex=0;syncing=false;}
+            Queue(false);
+        };
+        mode.SelectionChanged+=(_,_)=>Queue();
+        level.ValueChanged+=(_,_)=>Queue();
+        updateEditor=()=>{
+            if(dirty || busy || flyout.IsOpen || mode.IsDropDownOpen) return;
+            syncing=true;
+            var state=bridge.Current();
+            bool vendor=state is {Controlled:false};
+            bool available=state!=null || bridge.DynamicEnabled;
+            if(!available && status.Text.Length==0) status.Text="Enable a lighting system below to begin.";
+            else if(available && status.Text=="Enable a lighting system below to begin.") status.Text="";
+            power.IsEnabled=mode.IsEnabled=level.IsEnabled=colour.IsEnabled=available;
+            palette.IsHitTestVisible=available;
+            card.Opacity=available?1:.55;
+            power.IsOn=state?.Enabled==true;
+            mode.SelectedIndex=vendor?3:state?.Effect switch {"cycle"=>1,"wave"=>2,_=>0};
+            if(state!=null) {
+                selected=Color.FromArgb(255,(byte)state.R,(byte)state.G,(byte)state.B);
+                level.Value=state.Level==0?100:state.Level;
+            }
+            Display();
+            syncing=false;
+        };
+        return card;
+    }
+}

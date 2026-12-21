@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<OutputType>Exe</OutputType>
+<TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+<ImplicitUsings>enable</ImplicitUsings>
+<Nullable>enable</Nullable>
+<DefineConstants>TESTING</DefineConstants>
+</PropertyGroup>
+<ItemGroup>
+<Compile Include="../SignIn.cs"/><Compile Include="../SessionLighting.cs"/><Compile Include="../Engine.cs"/><Compile Include="../Server.cs"/>
+<Compile Include="../AuraDriver.cs"/>
+<Compile Include="../ChromaDevices.cs"/>
+<Compile Include="../Lighting.cs"/>
+<Compile Include="../O11Wave.cs"/>
+<Compile Include="../Rainbow.cs"/>
+<Compile Include="../RgbDevices.cs"/>
+<Compile Include="../RgbDrivers.cs"/>
+<Compile Include="../VendorLight.cs"/>
+<Compile Include="../installer/AuraHost.cs"/>
+</ItemGroup>
+</Project>

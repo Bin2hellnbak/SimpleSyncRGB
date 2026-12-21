@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<DefaultItemExcludes>$(DefaultItemExcludes);app\**;release\**;tests\**</DefaultItemExcludes><OutputType>WinExe</OutputType>
+<TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+<PlatformTarget>x64</PlatformTarget>
+<ApplicationManifest>app.manifest</ApplicationManifest>
+<Version>1.0.0</Version><ApplicationIcon>SimpleSyncRGB.ico</ApplicationIcon><UseWinUI>true</UseWinUI>
+<WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained><WindowsPackageType>None</WindowsPackageType>
+<ImplicitUsings>enable</ImplicitUsings>
+<Nullable>enable</Nullable>
+</PropertyGroup>
+<ItemGroup>
+<Compile Remove="installer/AuraHost.cs"/>
+<Content Include="obj\icue\iCUESDK.x64_2019.dll" Link="iCUESDK.x64_2019.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('obj\icue\iCUESDK.x64_2019.dll')"/>
+<Content Include="SimpleSyncRGB.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+<PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2"/>
+<PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2"/>
+</ItemGroup>
+<Target Name="BuildIcon" BeforeTargets="PrepareForBuild" Condition="!Exists('SimpleSyncRGB.ico')">
+<Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\installer\icon.ps1&quot;" />
+</Target>
+<Target Name="IncludeWinUIResources" AfterTargets="Publish">
+<Copy SourceFiles="$(TargetDir)SimpleSyncRGB.pri;$(TargetDir)App.xbf" DestinationFolder="$(PublishDir)" />
+</Target>
+</Project>

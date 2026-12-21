@@ -1,0 +1,46 @@
+name: Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [installer/release.txt]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build per-user installer
+        run: |
+          $version = (Get-Content installer/release.txt -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -ne ([xml](Get-Content SimpleSyncRGB.csproj -Raw)).Project.PropertyGroup.Version) { throw 'Check release version' }
+          $compiler = Join-Path $env:RUNNER_TEMP 'inno'
+          $setup = Join-Path $env:RUNNER_TEMP 'is.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Unexpected compiler checksum' }
+          $p = Start-Process $setup -ArgumentList "/PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=$compiler" -Wait -PassThru
+          if ($p.ExitCode) { throw 'Compiler setup failed' }
+          ./installer/build.ps1 -Compiler "$compiler\ISCC.exe"
+          dotnet build tests -c Release
+          if ($LASTEXITCODE) { throw 'Test build failed' }
+          $asset = 'bin/Setup/SimpleSyncRGB-Setup-x64.exe'
+          "$((Get-FileHash $asset).Hash)  SimpleSyncRGB-Setup-x64.exe" | Set-Content "$asset.sha256" -Encoding ascii
+      - name: Publish installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content installer/release.txt -Raw).Trim()
+          gh release create "v$version" bin/Setup/SimpleSyncRGB-Setup-x64.exe bin/Setup/SimpleSyncRGB-Setup-x64.exe.sha256 bin/Setup/SimpleSyncRGB-Aura-Setup.exe bin/Setup/SimpleSyncRGB-Aura-Setup.exe.sha256 --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Install SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. For direct ASUS lighting, also install SimpleSyncRGB-Aura-Setup.exe. Existing DeskLink Aura installations are compatible."
