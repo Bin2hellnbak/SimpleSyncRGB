@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [installer/release.txt]
+    paths: [installer/release.txt, .github/workflows/windows-installer.yml]
 
 permissions:
   contents: write
@@ -20,15 +20,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - name: Find reusable components
+        id: previous
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $release = gh release view --json tagName,assets | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Cannot identify previous release' }
+          $version = (Get-Content installer/release.txt -Raw).Trim()
+          if ($release.tagName -eq "v$version") {
+            "rehearsal=true" >> $env:GITHUB_OUTPUT
+            Write-Host 'Existing version. Check packaging without creating a release.'
+          }
           if ('SimpleSyncRGB-packs.json' -in $release.assets.name) {
             gh release download $release.tagName --pattern SimpleSyncRGB-packs.json
             if ($LASTEXITCODE) { throw 'Cannot read previous release inventory' }
@@ -40,6 +47,18 @@ jobs:
               if ($LASTEXITCODE) { throw 'Cannot verify component source' }
               $asset = $assets | Where-Object name -eq "SimpleSyncRGB-$key.zip"
               if ($asset.digest -ne "sha256:$($pack.hash)") { throw 'Component digest mismatch' }
+            }
+            # Keep the direct service downloadable from the release that built it.
+            $auraTag = $previous.auraTag ?? $release.tagName
+            if ($auraTag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid Aura service version' }
+            $changed = git diff --name-only "refs/tags/$auraTag" HEAD -- installer/AuraHost.cs installer/Aura.iss Rainbow.cs installer/icon.ps1
+            if ($LASTEXITCODE) { throw 'Cannot compare service sources' }
+            if (!$changed) {
+              $names = gh release view $auraTag --json assets --jq '.assets[].name'
+              if ($LASTEXITCODE) { throw 'Cannot verify Aura service release' }
+              if ('SimpleSyncRGB-Aura-Setup.exe' -in $names -and 'SimpleSyncRGB-Aura-Setup.exe.sha256' -in $names) {
+                "AURA_TAG=$auraTag" >> $env:GITHUB_ENV
+              }
             }
           }
       - name: Build per-user installer
@@ -54,7 +73,11 @@ jobs:
           if ($p.ExitCode) { throw 'Compiler setup failed' }
           $options = @{}
           if (Test-Path SimpleSyncRGB-packs.json) { $options.Previous = 'SimpleSyncRGB-packs.json' }
+          if ($env:AURA_TAG) { $options.SkipAura = $true }
           ./installer/build.ps1 -Compiler "$compiler\ISCC.exe" -Online @options
+          $index = Get-Content bin/Setup/SimpleSyncRGB-packs.json -Raw | ConvertFrom-Json -AsHashtable
+          $index.auraTag = $env:AURA_TAG ?? "v$version"
+          $index | ConvertTo-Json -Depth 4 | Set-Content bin/Setup/SimpleSyncRGB-packs.json -Encoding utf8NoBOM
           dotnet run --project tests -- --update-tests
           if ($LASTEXITCODE) { throw 'Update tests failed' }
           $asset = 'bin/Setup/SimpleSyncRGB-Setup-x64.exe'
@@ -65,11 +88,16 @@ jobs:
             draft = $false
             assets = @(@{name='SimpleSyncRGB-Setup-x64.exe';size=(Get-Item $asset).Length;digest="sha256:$((Get-FileHash $asset).Hash)"})
           } | ConvertTo-Json -Depth 4 -Compress | Set-Content bin/Setup/SimpleSyncRGB-update.json -Encoding utf8NoBOM
+          $files = Get-ChildItem bin/Setup -File
+          $files | Format-Table Name,Length
+          "Release assets total $(($files | Measure-Object Length -Sum).Sum) bytes" >> $env:GITHUB_STEP_SUMMARY
       - name: Publish installers
+        if: steps.previous.outputs.rehearsal != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content installer/release.txt -Raw).Trim()
           $assets = @(Get-ChildItem bin/Setup -File | ForEach-Object FullName)
-          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Run SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. Internet access required for new or changed components. The installer verifies and reuses existing components. SimpleSyncRGB checks for updates and asks before installing. Optional direct ASUS lighting uses the separate SimpleSyncRGB-Aura-Setup.exe. Existing DeskLink Aura services remain compatible. Installer is unsigned. Component archives are for Setup only."
+          $auraTag = (Get-Content bin/Setup/SimpleSyncRGB-packs.json -Raw | ConvertFrom-Json).auraTag
+          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "SimpleSyncRGB $version" --notes "Run SimpleSyncRGB-Setup-x64.exe on Windows 11 x64. Internet access required for new or changed components. The installer verifies and reuses existing components. SimpleSyncRGB checks for updates and asks before installing. Optional direct ASUS lighting uses the separate [Aura installer](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/download/$auraTag/SimpleSyncRGB-Aura-Setup.exe). Existing DeskLink Aura services remain compatible. Installer is unsigned. Component archives are for Setup only."
           if ($LASTEXITCODE) { throw 'Release failed' }

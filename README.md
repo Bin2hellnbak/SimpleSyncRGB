@@ -22,7 +22,7 @@ The local named pipe accepts only lighting requests from the same Windows accoun
 
 - Corsair iCUE uses the official SDK with device and LED enumeration. iCUE must stay running.
 - Razer Chroma uses the local Chroma SDK with direct O11 Dynamic Razer Edition support. Allow the app in Synapse.
-- For direct ASUS motherboard, GPU and supported peripheral lighting, install **SimpleSyncRGB-Aura-Setup.exe** from the same release. This separate optional installer requires administrator approval. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies. If LightingService replaces its saved profile while direct control is active, SimpleSyncRGB reconnects ASUS independently during its regular health check. Retries are limited to avoid repeated device scans.
+- For direct ASUS motherboard, GPU and supported peripheral lighting, install **SimpleSyncRGB-Aura-Setup.exe** using the link in the [latest release notes](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest). This separate optional installer requires administrator approval. It retains the DeskLink Aura service name and protocol so existing installations work unchanged. The local service runs as LocalSystem with an account-restricted lighting pipe. The app itself runs without elevation. Without the service, supported Armoury Crate installations can use the slower Static, Single effect. Device support varies. If LightingService replaces its saved profile while direct control is active, SimpleSyncRGB reconnects ASUS independently during its regular health check. Retries are limited to avoid repeated device scans.
 - Windows Dynamic Lighting is optional. Enabling it allows changes to Windows lighting settings for solid colours and power. Animated effects use vendor drivers. Windows settings use undocumented registry values and depend on hardware support.
 
 ### Lighting fades
@@ -56,3 +56,11 @@ Use Windows 11 x64, the .NET 10 SDK and Inno Setup 6. The build script checks th
 
     ./installer/build.ps1 -Compiler "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
     dotnet run --project tests
+
+### Publishing an update
+
+Push the tested source to `main` with the same new three-part version in `SimpleSyncRGB.csproj` and `installer/release.txt`. The Windows installer workflow builds, tests and publishes the release automatically. No manual file upload is needed. A workflow-only change or manual run with the current version rehearses packaging without publishing. The build summary reports the total asset size.
+
+The release includes the app installer, its checksum and small metadata files. GitHub hosts each dependency pack and the optional Aura installer at the release where it last changed. Keep those releases available. Changes to the direct service require a separate administrator-approved install. Users on versions before 1.2.0 need to run the new setup once to get in-app updates.
+
+For an isolated installer test, run `./installer/build.ps1 -Online -CheckPacks -Output bin/TestSetup` in PowerShell 7 with an empty output directory. The build removes its temporary publish and test folders.
