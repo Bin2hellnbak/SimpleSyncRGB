@@ -6,7 +6,11 @@ A standalone WinUI 3 tray app for Windows 11 x64. Control a PC's lighting locall
 
 1. Install [SimpleSyncRGB-Setup-x64.exe](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest/download/SimpleSyncRGB-Setup-x64.exe) on Windows 11 x64. This is the only file you need. Keep your internet connection active while Setup downloads any missing components. The installer is unsigned.
 2. When SimpleSyncRGB opens, turn on the brands you use and pick a colour. The app links to the vendor software if you need it. For direct ASUS support, select **Set up direct ASUS lighting** and approve the Windows prompt. Expand Devices to select individual devices or rescan. Allow SimpleSyncRGB in iCUE and Chroma Apps if prompted. Turn off Device Memory Mode for Corsair devices.
-3. Close the window to keep the tray app running. Right-click the icon to open or exit it. Standard startup uses Windows sign-in. High priority uses a normal-permission sign-in task without a delay. Off disables automatic startup.
+3. Close the window to keep the tray app running. Right-click the tray icon for **Open app**, **Turn off** or **Turn on**, and **Exit**. The power command appears once a lighting system is enabled and preserves your colour, brightness and effect. Standard startup uses Windows sign-in. High priority uses a normal-permission sign-in task without a delay. Off disables automatic startup.
+
+### Follow Windows accent colour
+
+Switch on **Follow Windows accent colour** to use the current Windows accent as a solid colour. This is off by default. The setting persists across restarts and uses Windows change notifications. A manual colour or effect lasts until the next accent change or restart. Your brightness, power and fade time are preserved. Windows Dynamic Lighting can stay disabled. With DeskLink 2.26 or later the same setting is available as a Home Assistant switch when RGB sharing is enabled.
 
 ### Updates
 

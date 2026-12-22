@@ -1,5 +1,15 @@
 using System.Text.Json;
+using Windows.UI.ViewManagement;
 namespace SimpleSyncRGB;
+
+// Bind the displayed action to an explicit power command. A remote change
+// while the menu is open must not invert the action the user clicked.
+readonly record struct TrayPower(bool TurnOn)
+{
+    public string Label=>TurnOn?"Turn on":"Turn off";
+    public string Body=>TurnOn ? """{"state":"ON"}""" : """{"state":"OFF"}""";
+    public static TrayPower? For(RgbState? current)=>current==null ? null : new TrayPower(!current.Enabled);
+}
 
 sealed class Engine
 {
@@ -13,6 +23,82 @@ sealed class Engine
     public VendorLight Aura {get;}
     public bool DynamicEnabled {get;private set;}
     string WindowsOptOut=>Path.Combine(Folder,"dynamic.disabled");
+    readonly SemaphoreSlim accentGate=new(1);
+    UISettings? colours;
+    volatile bool followAccent;
+    bool closed;
+    int lastAccent=-1;
+    public bool FollowAccent=>followAccent;
+    string AccentPath=>Path.Combine(Folder,"follow-accent.enabled");
+
+    void ListenForAccent(bool enable)
+    {
+        if(enable && colours==null) {
+            var settings=new UISettings();
+            settings.ColorValuesChanged+=AccentChanged;
+            colours=settings;
+        } else if(!enable && colours!=null) {
+            colours.ColorValuesChanged-=AccentChanged;
+            colours=null;
+        }
+    }
+
+    void AccentChanged(UISettings sender,object args)=>_=RefreshAccent();
+
+    internal async Task RefreshAccent(bool force=false)
+    {
+        if(!followAccent) return;
+        await accentGate.WaitAsync();
+        try {
+            if(closed || !followAccent) return;
+            ListenForAccent(true);
+            var colour=colours!.GetColorValue(UIColorType.Accent);
+            await ApplyAccent(colour.R,colour.G,colour.B,force);
+        } catch { /* A later Windows notification can retry the current accent. */ }
+        finally {accentGate.Release();}
+    }
+
+    // Preserve brightness and power, including a lamp switched off while locked.
+    // A newly selected vendor has no prior power state under our control.
+    internal async Task ApplyAccent(byte r,byte g,byte b,bool force=false)
+    {
+        int rgb=r | g<<8 | b<<16;
+        if(!followAccent || (!force && lastAccent==rgb)) return;
+        var color=new {r,g,b};
+        string body=JsonSerializer.Serialize(new {color});
+        long start=Environment.TickCount64;
+        var sends=new List<Task<int>>();
+        foreach(var lamp in new[]{Corsair,Razer,Aura}) {
+            if(lamp.State is not {} current) continue;
+            string request=current.Controlled?body:JsonSerializer.Serialize(new {state="ON",color});
+            sends.Add(lamp.Command(request,()=>followAccent && lamp.Enabled,start));
+        }
+        if(DynamicEnabled) sends.Add(Command("light",body,false,CancellationToken.None));
+        if((await Task.WhenAll(sends)).All(code=>code==204)) lastAccent=rgb;
+    }
+
+    public async Task<int> SetFollowAccent(bool value,CancellationToken stop=default)
+    {
+        await accentGate.WaitAsync(stop);
+        try {
+            if(closed) return 503;
+            if(value==followAccent) return 204;
+            if(value) {
+                ListenForAccent(true);
+                try {File.WriteAllText(AccentPath,"1");}
+                catch {ListenForAccent(false);throw;}
+            } else {
+                File.Delete(AccentPath);
+                ListenForAccent(false);
+            }
+            lastAccent=-1;
+            followAccent=value;
+            Signal();
+        } finally {accentGate.Release();}
+        if(value) await RefreshAccent();
+        return 204;
+    }
+
     // Integer milliseconds on disk and over IPC. One source of truth for all drivers.
     public const int MaxFade=5000,FadeStep=50,DefaultFade=750;
     volatile int fade=DefaultFade;
@@ -66,6 +152,7 @@ sealed class Engine
                int.TryParse(File.ReadAllText(FadePath),out int ms) && Valid(ms)) fade=ms;
         } catch(IOException) {} catch(UnauthorizedAccessException) {}
         DynamicEnabled=!File.Exists(WindowsOptOut);
+        followAccent=File.Exists(AccentPath);
         if(!waitForBridge) rgbReady.TrySetResult();
         var icue=new Icue();
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,Signal,rgbReady.Task,readFade:()=>FadeMs);
@@ -85,6 +172,7 @@ sealed class Engine
         var transition=lighting.Change(sleep:suspend);
         // Windows gives the suspend broadcast a short deadline.
         if(suspend) try {transition.Wait(1150);} catch {}
+        else if(followAccent) _=RefreshAccent();
     }
     public async Task EnableDynamic(bool value)
     {
@@ -99,12 +187,14 @@ sealed class Engine
             Signal();
         }
         finally {gate.Release();}
+        if(value && followAccent) await RefreshAccent(force:true);
     }
     public async Task SetVendor(VendorLight light,bool value)
     {
         await light.Enable(value);
         foreach(var other in new[]{Corsair,Aura})
             if(other!=light && other.Enabled) await other.SelectDevice();
+        if(value && followAccent) await RefreshAccent(force:true);
     }
 
 
@@ -112,9 +202,16 @@ sealed class Engine
     {
         await lighting.Current;
         await Task.WhenAll(Corsair.Resume(),Razer.Resume(),Aura.Resume());
+        if(followAccent) await RefreshAccent();
         Signal();
     }
-    public Task Close()=>Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());
+    public async Task Close()
+    {
+        await accentGate.WaitAsync();
+        try {closed=true;ListenForAccent(false);}
+        finally {accentGate.Release();}
+        await Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());
+    }
     public Light? WindowsLight() {
         try {return DynamicEnabled?Lighting.Read():null;} catch {return null;}
     }
@@ -126,7 +223,7 @@ sealed class Engine
         if(WindowsLight() is {} w) return new(w.Enabled,w.Level,w.R,w.G,w.B,true);
         return rows.FirstOrDefault(s=>s!=null);
     }
-    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,auraStatus=Aura.Status,light=WindowsLight(),fadeMs=FadeMs,dynamicEnabled=DynamicEnabled};
+    public object Snapshot()=>new {icue=Corsair.State,chroma=Razer.State,aura=Aura.State,auraStatus=Aura.Status,light=WindowsLight(),fadeMs=FadeMs,followAccent=FollowAccent,dynamicEnabled=DynamicEnabled};
 
     public async Task<int> Manual(string body,bool vendorsOnly)
     {
@@ -147,6 +244,13 @@ sealed class Engine
     }
     public async Task<int> Command(string target,string body,bool mirror,CancellationToken stop)
     {
+        if(target=="follow_accent") {
+            using var doc=JsonDocument.Parse(body,new(){MaxDepth=1});
+            var root=doc.RootElement;
+            if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count()!=1 ||
+                !root.TryGetProperty("value",out var flag) || flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return 400;
+            return await SetFollowAccent(flag.GetBoolean(),stop);
+        }
         if(target=="fade") {
             using var doc=JsonDocument.Parse(body,new(){MaxDepth=1});
             var root=doc.RootElement;

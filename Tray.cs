@@ -31,7 +31,7 @@ sealed class Tray : IDisposable
     [DllImport("user32")] static extern bool DestroyMenu(nint menu);
     [DllImport("comctl32")] static extern bool RemoveWindowSubclass(nint hwnd,Proc callback,nuint id);
 
-    static uint ShowMenu(nint hwnd)
+    static uint ShowMenu(nint hwnd,TrayPower? power)
     {
         if(!GetCursorPos(out var point)) return 0;
         var menu=CreatePopupMenu();
@@ -39,6 +39,7 @@ sealed class Tray : IDisposable
         try
         {
             AppendMenu(menu,0,1,"Open app");
+            if(power is {} action) AppendMenu(menu,0,3,action.Label);
             AppendMenu(menu,0,2,"Exit");
             // Foreground ownership lets Windows dismiss the menu on an outside click.
             SetForegroundWindow(hwnd);
@@ -62,7 +63,8 @@ sealed class Tray : IDisposable
     bool registered;
     readonly Proc proc;
     IconData info;
-    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged,Action<bool> sessionChanged)
+    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged,Action<bool> sessionChanged,
+        Func<TrayPower?> readPower,Action<TrayPower> setPower)
     {
         int size=(int)(GetDpiForWindow(hwnd)/6);
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
@@ -79,10 +81,12 @@ sealed class Tray : IDisposable
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)
             {
-                switch(ShowMenu(h))
+                var power=readPower();
+                switch(ShowMenu(h,power))
                 {
                     case 1: show(); break;
                     case 2: quit(); break;
+                    case 3 when power is {} action: setPower(action); break;
                 }
                 return 0;
             }

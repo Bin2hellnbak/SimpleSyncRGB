@@ -47,7 +47,43 @@ try {
     }
     Lighting.Apply("""{"state":"OFF"}""");
     Check(Lighting.Read()==new Light(false,72,23,197,250,false,0));
-    Console.WriteLine("Passed");
+    var folder=Directory.CreateTempSubdirectory("SimpleSyncRGB-power-");
+    try {
+        var lighting=new Engine(folder.FullName,Path.Combine(folder.FullName,"legacy"),false);
+        Check(TrayPower.For(lighting.Current())==null);
+        await lighting.EnableDynamic(true);
+        var on=TrayPower.For(lighting.Current())!.Value;
+        Check(on.Label=="Turn on" && await lighting.Manual(on.Body,false)==204);
+        Check(Lighting.Read()==new Light(true,72,23,197,250,false,0));
+        var off=TrayPower.For(lighting.Current())!.Value;
+        Check(off.Label=="Turn off");
+        // A remote off between right-click and selection must stay off.
+        await lighting.Command("light","""{"state":"OFF"}""",false,default);
+        Check(await lighting.Manual(off.Body,false)==204);
+        Check(Lighting.Read()==new Light(false,72,23,197,250,false,0));
+        Check(TrayPower.For(lighting.Current())==on);
+        Check(!lighting.FollowAccent);
+        foreach(string bad in new[]{"{}", """{"value":1}""","""{"value":true,"extra":false}"""})
+            Check(await lighting.Command("follow_accent",bad,false,default)==400);
+        Check(await lighting.Command("follow_accent","""{"value":true}""",false,default)==204);
+        var accent=new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
+        Check(Lighting.Read()==new Light(false,72,accent.R,accent.G,accent.B,false,0));
+        await lighting.ApplyAccent(33,44,55);
+        Check(Lighting.Read()==new Light(false,72,33,44,55,false,0));
+        await lighting.Manual("""{"color":{"r":1,"g":2,"b":3}}""",false);
+        await lighting.ApplyAccent(33,44,55);
+        Check(Lighting.Read().R==1);
+        await lighting.Close();
+        var again=new Engine(folder.FullName,Path.Combine(folder.FullName,"legacy"),false);
+        await again.Start();
+        Check(again.FollowAccent && Lighting.Read().R==accent.R);
+        Check(await again.Command("follow_accent","""{"value":false}""",false,default)==204);
+        await again.ApplyAccent(100,90,80);
+        Check(!again.FollowAccent && Lighting.Read()==new Light(false,72,accent.R,accent.G,accent.B,false,0));
+        await again.Close();
+        Console.WriteLine("Windows accent read, event deduplication, persisted opt-in and opt-out passed");
+    } finally {folder.Delete(true);}
+    Console.WriteLine("Tray power labels, remote changes and preserved Windows settings passed");
 } finally { Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false); }
 var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
 var legacyFolder=Path.Combine(migration,"old");
@@ -350,6 +386,11 @@ try {
     await anim.Resume();
     await anim.Tick();
     Check(anim.State!.Effect=="wave" && anim.State.Level==35);
+    var wave=anim.State;
+    await anim.Command(TrayPower.For(anim.State)!.Value.Body,()=>true);
+    Check(anim.State==(wave with { Enabled=false }) && animDriver.Last==0);
+    await anim.Command(TrayPower.For(anim.State)!.Value.Body,()=>true);
+    Check(anim.State==wave);
     await anim.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
     await Task.Delay(120);
     Check(anim.State!.Effect=="solid" && animDriver.Last==89);
