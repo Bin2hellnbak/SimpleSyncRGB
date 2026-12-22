@@ -66,15 +66,8 @@ sealed class Engine
         if(!followAccent || (!force && lastAccent==rgb)) return;
         var color=new {r,g,b};
         string body=JsonSerializer.Serialize(new {color});
-        long start=Environment.TickCount64;
-        var sends=new List<Task<int>>();
-        foreach(var lamp in new[]{Corsair,Razer,Aura}) {
-            if(lamp.State is not {} current) continue;
-            string request=current.Controlled?body:JsonSerializer.Serialize(new {state="ON",color});
-            sends.Add(lamp.Command(request,()=>followAccent && lamp.Enabled,start));
-        }
-        if(DynamicEnabled) sends.Add(Command("light",body,false,CancellationToken.None));
-        if((await Task.WhenAll(sends)).All(code=>code==204)) lastAccent=rgb;
+        string initial=JsonSerializer.Serialize(new {state="ON",color});
+        if(await ApplyLighting(body,false,initial)==204) lastAccent=rgb;
     }
 
     public async Task<int> SetFollowAccent(bool value,CancellationToken stop=default)
@@ -143,7 +136,7 @@ sealed class Engine
         File.WriteAllText(done,"1");
     }
 
-    internal Engine(string folder,string legacy,bool waitForBridge)
+    internal Engine(string folder,string legacy,bool waitForBridge,IRgbDriver? razerDriver=null)
     {
         Folder=folder;
         Import(folder,legacy);
@@ -156,7 +149,7 @@ sealed class Engine
         if(!waitForBridge) rgbReady.TrySetResult();
         var icue=new Icue();
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,Signal,rgbReady.Task,readFade:()=>FadeMs);
-        Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,Signal,rgbReady.Task,readFade:()=>FadeMs);
+        Razer=new(Path.Combine(Folder,"chroma.enabled"),razerDriver??chroma,Signal,rgbReady.Task,readFade:()=>FadeMs);
         Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),Signal,rgbReady.Task,readFade:()=>FadeMs);
         icue.Devices.Conflict=d=>Aura.Enabled && d.Kind is (512 or 1024) ? "Managed by Aura" :
             RgbDevices.Reserved(d,false,Razer.Enabled);
@@ -228,10 +221,20 @@ sealed class Engine
     public async Task<int> Manual(string body,bool vendorsOnly)
     {
         Ready();
-        long start=Environment.TickCount64;
+        return await ApplyLighting(body,vendorsOnly);
+    }
+
+    // Windows notifications and manual edits share one start time and fade duration,
+    // even if the slider moves while a driver is busy applying the previous frame.
+    async Task<int> ApplyLighting(string body,bool vendorsOnly,string? initialAccent=null)
+    {
+        var fade=new FadeTiming(Environment.TickCount64,FadeMs);
         var sends=new List<Task<int>>();
-        foreach(var lamp in new[]{Corsair,Razer,Aura})
-            if(lamp.Enabled) sends.Add(lamp.Command(body,()=>true,start));
+        foreach(var lamp in new[]{Corsair,Razer,Aura}) {
+            if(lamp.State is not {} current) continue;
+            string request=current.Controlled ? body : initialAccent??body;
+            sends.Add(lamp.Command(request,()=>initialAccent==null || followAccent,fade));
+        }
         if(DynamicEnabled && !vendorsOnly) sends.Add(Command("light",body,false,CancellationToken.None));
         if(sends.Count==0) return 404;
         return (await Task.WhenAll(sends)).All(x=>x==204)?204:409;
@@ -276,9 +279,10 @@ sealed class Engine
         VendorLight? light=target switch {"icue"=>Corsair,"chroma"=>Razer,"aura"=>Aura,_=>null};
         if(light==null) return 404;
         bool Authorized()=>!stop.IsCancellationRequested;
-        var result=await light.Command(body,Authorized);
+        var fade=new FadeTiming(Environment.TickCount64,FadeMs);
+        var result=await light.Command(body,Authorized,fade);
         if(mirror && result is 204 or 409 && Aura.Enabled && (light==Corsair || light==Razer && !Corsair.Enabled) &&
-            light.State!=Aura.State) await Aura.Command(body,Authorized);
+            light.State!=Aura.State) await Aura.Command(body,Authorized,fade);
         return result;
     }
 }

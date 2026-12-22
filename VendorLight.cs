@@ -47,6 +47,8 @@ readonly record struct LightFrame(int Color,int Wave)
     }
 }
 
+readonly record struct FadeTiming(long Start,int Duration);
+
 sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null,int fadeMs=750,Func<int>? readFade=null)
 {
     public RgbDevices? Devices {get;}=LoadDevices(driver,flag);
@@ -213,14 +215,14 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         shown=frame;
     }
 
-    async Task Begin(RgbState target,bool reconnect,long? start=null)
+    async Task Begin(RgbState target,bool reconnect,FadeTiming? timing=null)
     {
         long now=Environment.TickCount64;
         if(reconnect) shown=default;
         from=shown;
         var end=LightFrame.Target(target,now);
         // Keep this transition on its original curve if the slider changes mid-fade.
-        duration=FadeTime;
+        duration=timing?.Duration??FadeTime;
         fading=duration>0 && from!=end && driver is not AuraDriver {Static:true};
         if(!fading) {
             await Write(end,now);
@@ -229,7 +231,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             await Write(default,now);
         }
         fadeStart=driver is AuraDriver {Streaming:false} ? null :
-            reconnect ? Environment.TickCount64 : start??now;
+            reconnect ? Environment.TickCount64 : timing?.Start??now;
         Animate(fading || target.Animated);
     }
 
@@ -462,9 +464,9 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         catch(OperationCanceledException) {}
     }
 
-    public async Task<int> Command(string payload,Func<bool> authorized,long? start=null)
+    public async Task<int> Command(string payload,Func<bool> authorized,FadeTiming? timing=null)
     {
-        start??=Environment.TickCount64;
+        timing??=new FadeTiming(Environment.TickCount64,FadeTime);
         if(!await gate.WaitAsync(1000)) return 503;
         try
         {
@@ -493,7 +495,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 try {
                     bool reconnect=appliedRevision!=revision || monitor==null;
                     if(target==state && fading && !reconnect) return 204;
-                    await Begin(target,reconnect,start);
+                    await Begin(target,reconnect,timing);
                     Track(target,sdk?.Revision ?? revision);
                 }
                 catch {

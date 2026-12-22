@@ -10,7 +10,7 @@ A standalone WinUI 3 tray app for Windows 11 x64. Control a PC's lighting locall
 
 ### Follow Windows accent colour
 
-Switch on **Follow Windows accent colour** to use the current Windows accent as a solid colour. This is off by default. The setting persists across restarts and uses Windows change notifications. A manual colour or effect lasts until the next accent change or restart. Your brightness, power and fade time are preserved. Windows Dynamic Lighting can stay disabled. With DeskLink 2.26 or later the same setting is available as a Home Assistant switch when RGB sharing is enabled.
+Switch on **Follow Windows accent colour** to use the current Windows accent as a solid colour. This is off by default. The setting persists across restarts and uses Windows change notifications. A manual colour or effect lasts until the next accent change or restart. On iCUE, Chroma and direct Aura, each accent change fades from the current frame using **Fade time** (called **RGB effect fade time** in Home Assistant). Zero switches instantly. Brightness and power stay unchanged. Windows Dynamic Lighting and the static Aura fallback receive the final colour only. Windows Dynamic Lighting can stay disabled. With DeskLink 2.26 or later the same setting is available as a Home Assistant switch (**RGB Follow Windows accent colour** from DeskLink 2.26.1) when RGB sharing is enabled.
 
 ### Updates
 

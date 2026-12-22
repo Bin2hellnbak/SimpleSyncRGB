@@ -85,6 +85,39 @@ try {
     } finally {folder.Delete(true);}
     Console.WriteLine("Tray power labels, remote changes and preserved Windows settings passed");
 } finally { Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false); }
+// Exercise the real accent handler and the same milliseconds command used by DeskLink.
+var accentFolder=Directory.CreateTempSubdirectory("SimpleSyncRGB-fade-");
+var strip=new ReconnectingRgb();
+var sync=new Engine(accentFolder.FullName,Path.Combine(accentFolder.FullName,"legacy"),false,strip);
+try {
+    await sync.SetVendor(sync.Razer,true);
+    Check(await sync.SetFade(0)==204 && await sync.SetFollowAccent(true)==204);
+    Check(await sync.Manual("""{"state":"ON","brightness":80,"color":{"r":255,"g":0,"b":0}}""",true)==204);
+    Check(strip.Last==204);
+    Check(await sync.Command("fade","""{"milliseconds":1000}""",false,default)==204);
+    await sync.ApplyAccent(0,0,255,true);
+    Check(sync.Current() is {Level:80,B:255} && strip.Last!=0xcc0000);
+    await Task.Delay(350);
+    Check(strip.Last is int mid && (mid&255)>0 && (mid>>16)>0 && strip.Moving);
+    await sync.ApplyAccent(0,255,0);
+    await sync.SetFade(0);
+    await Task.Delay(250);
+    Check(strip.Last is int blend && (blend&255)>0 && (blend>>16)>0 && (blend>>8&255)>0);
+    await Task.Delay(1000);
+    Check(strip.Last==0xcc00 && !strip.Moving);
+    int count=strip.Writes;
+    await sync.ApplyAccent(0,255,0);
+    Check(strip.Writes==count);
+    await sync.ApplyAccent(255,0,0);
+    Check(strip.Last==204);
+    await sync.Manual("""{"state":"OFF"}""",true);
+    await sync.ApplyAccent(4,5,6);
+    Check(strip.Last==0 && sync.Current() is {Enabled:false,Level:80,R:4,G:5,B:6});
+    Console.WriteLine("Accent fade, mid-transition retarget, duration snapshot, deduplication, instant and off passed");
+} finally {
+    await sync.Close();
+    accentFolder.Delete(true);
+}
 var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
 var legacyFolder=Path.Combine(migration,"old");
 var fresh=Path.Combine(migration,"new");
