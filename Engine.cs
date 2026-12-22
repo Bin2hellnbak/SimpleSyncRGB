@@ -43,7 +43,20 @@ sealed class Engine
         }
     }
 
-    void AccentChanged(UISettings sender,object args)=>_=RefreshAccent();
+    int accentPending;
+    void AccentChanged(UISettings sender,object args)
+    {
+        // Windows may announce several palette changes during one theme update.
+        // Return to Windows immediately and sample once per short burst.
+        if(Interlocked.Exchange(ref accentPending,1)==0) _=ReadPendingAccent();
+    }
+
+    async Task ReadPendingAccent()
+    {
+        await Task.Delay(40).ConfigureAwait(false);
+        Interlocked.Exchange(ref accentPending,0);
+        await RefreshAccent();
+    }
 
     internal async Task RefreshAccent(bool force=false)
     {

@@ -97,6 +97,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
 
     bool IRgbDriver.RefreshSolid=>Streaming;
     internal bool Static=>status.StartsWith("Static",StringComparison.Ordinal);
+    internal bool FramePending=>pump is {IsCompleted:false} && updates?.Reader.Count>0;
     internal bool Streaming=>status.StartsWith("Direct",StringComparison.Ordinal);
     internal static int Pack(int phase,int level)=>1<<24 | level<<16 | phase;
     public Task Frame(int phase,int level,bool wave)=>wave ? Mix(0,phase,level) : Set(Rainbow.Color(phase,level));

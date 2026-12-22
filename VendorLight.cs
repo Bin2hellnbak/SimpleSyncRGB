@@ -101,8 +101,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     long lastAuraFailure;
     long restoreDeadline;
     LightFrame shown,from;
-    long? fadeStart;
-    int duration;
+    long? lastFadeTick;
+    int duration,elapsed;
     int FadeTime=>readFade?.Invoke()??fadeMs;
     bool fading,scheduled,suspended,holdBlack;
 
@@ -203,7 +203,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     {
         fading=false;
         shown=default;
-        fadeStart=null;
+        lastFadeTick=null;
         Animate(false);
     }
 
@@ -230,7 +230,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             // Establish the SDK connection with black before starting the clock.
             await Write(default,now);
         }
-        fadeStart=driver is AuraDriver {Streaming:false} ? null :
+        elapsed=0;
+        lastFadeTick=driver is AuraDriver {Streaming:false} ? null :
             reconnect ? Environment.TickCount64 : timing?.Start??now;
         Animate(fading || target.Animated);
     }
@@ -251,8 +252,15 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 return;
             }
             if(fading) {
-                fadeStart??=now;
-                double progress=(now-fadeStart.Value)/(double)duration;
+                // Do not overwrite a queued direct Aura frame while the pipe is busy.
+                if(driver is AuraDriver {FramePending:true}) return;
+                // Timer callbacks can overlap. Ignore late callbacks and cap the
+                // time charged for a busy SDK, slow disk or delayed first frame.
+                long step=now-(lastFadeTick??now);
+                if(step<0) return;
+                lastFadeTick=now;
+                elapsed+=(int)Math.Min(step,Math.Clamp(duration/3,25,50));
+                double progress=elapsed/(double)duration;
                 if(progress<1) {
                     await Write(from.Blend(end,progress),now,transition:true);
                     return;

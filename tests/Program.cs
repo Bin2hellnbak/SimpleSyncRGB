@@ -110,6 +110,35 @@ try {
     Check(strip.Writes==count);
     await sync.ApplyAccent(255,0,0);
     Check(strip.Last==204);
+    // A slow write can block the lamp gate before the first frame or during the fade.
+    // In both cases the old wall clock could skip straight to the final colour.
+    await sync.SetFade(250);
+    foreach(bool before in new[]{true,false}) {
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        strip.DelayNext=release.Task;
+        var busy=before ? sync.Razer.SelectDevice() : Task.CompletedTask;
+        var frames=strip.Frames=new();
+        var change=before ? sync.ApplyAccent(0,0,255) : sync.ApplyAccent(255,0,0);
+        try {
+            for(int i=0;i<100 && strip.DelayNext!=null;i++) await Task.Delay(10);
+            Check(strip.DelayNext==null);
+            await Task.Delay(350);
+        } finally {release.SetResult();}
+        await Task.WhenAll(change,busy);
+        int end=before ? 0xcc0000 : 204;
+        for(int i=0;i<100 && strip.Last!=end;i++) await Task.Delay(10);
+        var colours=frames.ToArray();
+        Console.WriteLine($"Driver stall {(before?"before":"during")} accent fade: {colours.Length} frames");
+        Check(strip.Last==end && colours.Count(c=>c!=204 && c!=0xcc0000)>=4);
+        int previous=before ? 204 : 0;
+        foreach(int colour in colours) {
+            int delta=(colour&255)-previous;
+            Check(Math.Abs(delta)<=62 && (before ? delta<=0 : delta>=0));
+            previous=colour&255;
+        }
+    }
+    strip.Frames=null;
+    await sync.SetFade(0);
     await sync.Manual("""{"state":"OFF"}""",true);
     await sync.ApplyAccent(4,5,6);
     Check(strip.Last==0 && sync.Current() is {Enabled:false,Level:80,R:4,G:5,B:6});
@@ -552,13 +581,18 @@ sealed class ReconnectingRgb : IReconnectableRgb
     public bool Moving;
     public async Task Transition(int color){await Set(color);Moving=true;}
     public int? Last;
-    public Task Set(int color){
+    public volatile Task? DelayNext;
+    public System.Collections.Concurrent.ConcurrentQueue<int>? Frames;
+    public async Task Set(int color){
+        var delay=Interlocked.Exchange(ref DelayNext,null);
+        var frames=Frames;
+        if(delay!=null) await delay;
         Moving=false;
         Listening=true;
         if(!Online) throw new IOException();
+        frames?.Enqueue(color);
         Last=color;
         Writes++;
-        return Task.CompletedTask;
     }
     public Task Release(){Last=null;Listening=false;return Task.CompletedTask;}
 }

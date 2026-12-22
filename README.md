@@ -33,7 +33,7 @@ The local named pipe accepts only lighting requests from the same Windows accoun
 
 Adjust **Fade time** from 0 (instant) to 5 seconds in 0.05-second steps. The default is 0.75 s. DeskLink 2.24 and its matching Home Assistant integration can read and change this setting. Each new fade uses the saved time. Lock and suspend are capped at 0.4 seconds and handing control back to vendor software at 0.75 seconds.
 
-SimpleSyncRGB blends PC RGB changes over the selected duration on iCUE, Razer and direct Aura. Colour, power, brightness and rainbow effects transition locally. If you change the target during a fade, the next fade starts from the current frame. Saved colours and effects fade up from black when the driver connects. The desktop app stores only the final target. Selecting Vendor profile fades out the SimpleSyncRGB layer before the vendor takes over.
+SimpleSyncRGB blends PC RGB changes over the selected duration on iCUE, Razer and direct Aura. Colour, power, brightness and rainbow effects transition locally. A busy driver can extend a fade slightly so the lights still show intermediate colours after a delay. If you change the target during a fade, the next fade starts from the current frame. Saved colours and effects fade up from black when the driver connects. The desktop app stores only the final target. Selecting Vendor profile fades out the SimpleSyncRGB layer before the vendor takes over.
 
 Update both Windows installers for full ASUS wave blending. The static ASUS fallback and Windows Dynamic Lighting settings apply the final setting directly. Vendor apps and firmware control their own startup colours.
 
