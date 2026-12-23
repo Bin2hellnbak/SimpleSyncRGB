@@ -8,9 +8,15 @@ A standalone WinUI 3 tray app for Windows 11 x64. Control a PC's lighting locall
 2. When SimpleSyncRGB opens, turn on the brands you use and pick a colour. The app links to the vendor software if you need it. For direct ASUS support, select **Set up direct ASUS lighting** and approve the Windows prompt. Expand Devices to select individual devices or rescan. Allow SimpleSyncRGB in iCUE and Chroma Apps if prompted. Turn off Device Memory Mode for Corsair devices.
 3. Close the window to keep the tray app running. Right-click the tray icon for **Open app**, **Turn off** or **Turn on**, and **Exit**. The power command appears once a lighting system is enabled and preserves your colour, brightness and effect. Standard startup uses Windows sign-in. High priority uses a normal-permission sign-in task without a delay. Off disables automatic startup.
 
-### Follow Windows accent colour
+### Follow effects
 
-Switch on **Follow Windows accent colour** to use the current Windows accent as a solid colour. This is off by default. The setting persists across restarts and uses Windows change notifications. A manual colour or effect lasts until the next accent change or restart. On iCUE, Chroma and direct Aura, each accent change fades from the current frame using **Fade time** (called **RGB effect fade time** in Home Assistant). Zero switches instantly. Brightness and power stay unchanged. Windows Dynamic Lighting and the static Aura fallback receive the final colour only. Windows Dynamic Lighting can stay disabled. With DeskLink 2.26 or later the same setting is available as a Home Assistant switch (**RGB Follow Windows accent colour** from DeskLink 2.26.1) when RGB sharing is enabled.
+Choose a single mode in **Lighting → Effect**. Existing accent followers keep that selection when upgrading. Choosing a different effect or a solid colour ends following. Power and brightness controls preserve the mode.
+
+- **Follow Windows accent colour** uses the Windows accent and the normal fade time.
+- **Follow monitor colour** samples the primary display locally, favours the strongest coloured regions and dims with the whole scene. Neutral screens produce neutral light. It uses a separate 160 ms fade. A stable scene slows sampling and stops repeated colour writes. Turning the lights off, switching modes, locking or sleeping stops sampling. The app retries when the display changes or capture is unavailable. Protected content may appear dark.
+- Monitor sync requires an enabled vendor driver. Windows Dynamic Lighting settings are not a live video output. Direct Aura is needed for smooth ASUS transitions. The static Aura fallback updates at most once a second.
+
+The Windows Desktop Duplication API supplies the primary display on the GPU. The app reads a 24 × 14 grid, never saves frames, and keeps sampled colours out of the DeskLink connection and saved settings. To control these modes from Home Assistant, update DeskLink on Windows and in HACS to 2.27 or later, restart Home Assistant, and open the existing **PC RGB** light.
 
 ### Updates
 

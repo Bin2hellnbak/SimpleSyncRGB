@@ -26,8 +26,8 @@ public partial class App
         head.Children.Add(preview);
         head.Children.Add(caption);
         panel.Children.Add(Line(head,power));
-        var mode=new ComboBox {ItemsSource=new[]{"Solid","Rainbow cycle","Rainbow wave","Vendor profile"},MinWidth=180};
-        string[] effects=["solid","cycle","wave","profile"];
+        var mode=new ComboBox {ItemsSource=new[]{"Solid","Rainbow cycle","Rainbow wave","Follow Windows accent colour","Follow monitor colour","Vendor profile"},MinWidth=240};
+        string[] effects=["solid","cycle","wave","accent","monitor","profile"];
         var level=new Slider {Minimum=1,Maximum=100,StepFrequency=1,Value=100,VerticalAlignment=VerticalAlignment.Center};
         var percent=new TextBlock {MinWidth=42,TextAlignment=TextAlignment.Right};
         var brightness=Line(level,percent);
@@ -39,6 +39,8 @@ public partial class App
         var palette=new StackPanel {Orientation=Orientation.Horizontal,Spacing=6,VerticalAlignment=VerticalAlignment.Center};
         var colours=Line(palette,colour);
         panel.Children.Add(Line(Labels("Effect"),mode));
+        var hint=Hint("");
+        panel.Children.Add(hint);
         panel.Children.Add(colours);
         panel.Children.Add(brightness);
         var fade=new Slider {Minimum=0,Maximum=Engine.MaxFade,StepFrequency=Engine.FadeStep,
@@ -76,25 +78,35 @@ public partial class App
         void Display() {
             int value=(int)level.Value;
             percent.Text=value+"%";
-            bool vendor=mode.SelectedIndex==3;
+            bool vendor=mode.SelectedIndex==5;
             bool rainbow=mode.SelectedIndex is 1 or 2;
-            colours.Visibility=rainbow?Visibility.Collapsed:Visibility.Visible;
+            bool follow=mode.SelectedIndex is 3 or 4;
+            hint.Visibility=follow?Visibility.Visible:Visibility.Collapsed;
+            hint.Text=mode.SelectedIndex==3?"Uses the Windows accent and your fade time.":
+                !bridge.HasVendor?"Enable iCUE, Chroma or Aura below to follow your display.":
+                bridge.ScreenUnavailable?"Waiting for the primary display…":
+                "Primary display · Fast automatic fade · Screen colours stay on this PC";
+            row.Visibility=mode.SelectedIndex==4?Visibility.Collapsed:Visibility.Visible;
+            colours.Visibility=rainbow || follow?Visibility.Collapsed:Visibility.Visible;
             brightness.Visibility=vendor?Visibility.Collapsed:Visibility.Visible;
             detail.Text=vendor?"Choose a colour to start syncing":!power.IsOn?"Lights off":
-                rainbow?mode.SelectedItem!.ToString():Hex(selected);
+                mode.SelectedIndex==4?"Main display":rainbow?mode.SelectedItem!.ToString():Hex(selected);
             preview.Opacity=power.IsOn && !vendor?1:.45;
             if(rainbow) {
                 var gradient=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,1)};
                 int[] stops=[0xff5050,0xffd52d,0x24e58e,0x168aff,0xbe5eff];
                 for(int i=0;i<stops.Length;i++)gradient.GradientStops.Add(new GradientStop{Color=Paint(stops[i]),Offset=i/4d});
                 preview.Background=gradient;
+            } else if(mode.SelectedIndex==4) {
+                int sample=Math.Max(0,bridge.Preview);
+                preview.Background=new SolidColorBrush(Color.FromArgb(255,(byte)sample,(byte)(sample>>8),(byte)(sample>>16)));
             } else preview.Background=new SolidColorBrush(vendor?Paint(0x858585):selected);
             colour.Content=vendor?"Choose colour":Hex(selected);
         }
         void Queue(bool on=true) {
             if(syncing) return;
             syncing=true;
-            if(on && mode.SelectedIndex!=3) power.IsOn=true;
+            if(on && mode.SelectedIndex!=5) power.IsOn=true;
             syncing=false;
             Display();
             dirty=true;
@@ -106,14 +118,15 @@ public partial class App
             if(!dirty || quitting) return;
             dirty=false;busy=true;
             int index=mode.SelectedIndex;
-            var body=index==3 ? """{"release":true}""" : JsonSerializer.Serialize(new {
+            if(index<0){busy=false;return;}
+            var body=index==5 ? """{"release":true}""" : JsonSerializer.Serialize(new {
                 state=power.IsOn?"ON":"OFF",brightness=(int)level.Value,effect=effects[index],
                 color=new {r=selected.R,g=selected.G,b=selected.B}});
-            bool vendorsOnly=index==3 || (power.IsOn && index is 1 or 2);
+            bool vendorsOnly=index==5 || (power.IsOn && index is 1 or 2);
             try {
                 int code=await Task.Run(()=>bridge.Manual(body,vendorsOnly));
                 status.Text=code switch {
-                    204=>"",404=>vendorsOnly?"Enable a vendor below to use this effect.":"Enable a lighting system below.",
+                    204=>"",404=>index==4?"Enable a vendor lighting system for monitor sync.":vendorsOnly?"Enable a vendor below to use this effect.":"Enable a lighting system below.",
                     _=>"Some devices are reconnecting. Check their status below."};
             } catch {status.Text="Could not apply lighting. Check the device settings below.";}
             finally {busy=false;Refresh();}
@@ -136,7 +149,7 @@ public partial class App
         picker.ColorChanged+=(_,e)=>{if(flyout.IsOpen) Choose(e.NewColor);};
         power.Toggled+=(_,_)=>{
             if(syncing) return;
-            if(mode.SelectedIndex==3){syncing=true;mode.SelectedIndex=0;syncing=false;}
+            if(mode.SelectedIndex==5){syncing=true;mode.SelectedIndex=0;syncing=false;}
             Queue(false);
         };
         mode.SelectionChanged+=(_,_)=>Queue();
@@ -157,7 +170,7 @@ public partial class App
             palette.IsHitTestVisible=available;
             card.Opacity=available?1:.55;
             power.IsOn=state?.Enabled==true;
-            mode.SelectedIndex=vendor?3:state?.Effect switch {"cycle"=>1,"wave"=>2,_=>0};
+            mode.SelectedIndex=bridge.FollowAccent?3:vendor?5:state?.Effect switch {"cycle"=>1,"wave"=>2,"monitor"=>4,_=>0};
             if(state!=null) {
                 selected=Color.FromArgb(255,(byte)state.R,(byte)state.G,(byte)state.B);
                 level.Value=state.Level==0?100:state.Level;

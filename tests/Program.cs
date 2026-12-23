@@ -17,6 +17,25 @@ if(args.Contains("--check-aura-setup")){
     Console.WriteLine($"Aura setup verified without launching. SDK present {Update.HasAuraSdk}, service present {Update.HasAuraService}");
     return;
 }
+if(args.Contains("--benchmark-screen")) {
+    var proc=System.Diagnostics.Process.GetCurrentProcess();
+    proc.Refresh();
+    long memory=proc.PrivateMemorySize64;
+    var timerBench=System.Diagnostics.Stopwatch.StartNew();
+    int frames=0;
+    using(var screen=new PrimaryScreen()) {
+        var start=proc.TotalProcessorTime;
+        timerBench.Restart();
+        for(int i=0;i<100;i++) {
+            if(screen.Read()!=null) frames++;
+            await Task.Delay(85);
+        }
+        proc.Refresh();
+        Console.WriteLine($"Frames {frames}, CPU {(proc.TotalProcessorTime-start).TotalSeconds/timerBench.Elapsed.TotalSeconds/Environment.ProcessorCount:P3}, private memory change {(proc.PrivateMemorySize64-memory)/1048576.0:F1} MiB");
+        Check(frames>0);
+    }
+    return;
+}
 await UpdateTests.Run();
 var watch=new AuraProfileWatch();
 watch.Start(100);
@@ -72,7 +91,9 @@ try {
         Check(Lighting.Read()==new Light(false,72,33,44,55,false,0));
         await lighting.Manual("""{"color":{"r":1,"g":2,"b":3}}""",false);
         await lighting.ApplyAccent(33,44,55);
-        Check(Lighting.Read().R==1);
+        Check(Lighting.Read().R==1 && !lighting.FollowAccent);
+        Check(await lighting.Manual("""{"state":"OFF","effect":"accent"}""",false)==204);
+        Check(await lighting.Manual("""{"state":"ON","effect":"monitor"}""",false)==404);
         await lighting.Close();
         var again=new Engine(folder.FullName,Path.Combine(folder.FullName,"legacy"),false);
         await again.Start();
@@ -93,7 +114,9 @@ try {
     await sync.SetVendor(sync.Razer,true);
     Check(await sync.SetFade(0)==204 && await sync.SetFollowAccent(true)==204);
     Check(await sync.Manual("""{"state":"ON","brightness":80,"color":{"r":255,"g":0,"b":0}}""",true)==204);
-    Check(strip.Last==204);
+    Check(strip.Last==204 && !sync.FollowAccent);
+    Check(await sync.SetFollowAccent(true)==204);
+    Check(await sync.Razer.Command("""{"color":{"r":255,"g":0,"b":0}}""",()=>true)==204);
     Check(await sync.Command("fade","""{"milliseconds":1000}""",false,default)==204);
     await sync.ApplyAccent(0,0,255,true);
     Check(sync.Current() is {Level:80,B:255} && strip.Last!=0xcc0000);
@@ -147,6 +170,73 @@ try {
     await sync.Close();
     accentFolder.Delete(true);
 }
+var finder=new DominantColour();
+var scene=new uint[336];
+Check(finder.Pick(scene)==0);
+scene[0]=0xffffff;
+Check(finder.Pick(scene)==0);
+Array.Fill(scene,0x808080u);
+Check(finder.Pick(scene)==0x8b8b8b);
+Array.Fill(scene,0x9a4141u,0,140);
+Array.Fill(scene,0x0000ffu,140,40);
+int dominant=finder.Pick(scene);
+Check((dominant&255)>120 && (dominant>>16)<40);
+Array.Fill(scene,0x001000u);
+Check(finder.Pick(scene)<0x101010);
+var ambientFolder=Directory.CreateTempSubdirectory("SimpleSyncRGB-monitor-");
+var lampMock=new ReconnectingRgb();
+int reads=0,currentScreen=0xff0000;
+Engine Ambient()=>new(ambientFolder.FullName,"",false,lampMock) {
+    TestScreen=()=>{Interlocked.Increment(ref reads);return Volatile.Read(ref currentScreen);}
+};
+var ambient=Ambient();
+try {
+    await ambient.SetVendor(ambient.Razer,true);
+    await ambient.SetFade(0);
+    await ambient.Manual("""{"state":"ON","effect":"accent"}""",false);
+    Check(ambient.FollowAccent && reads==0);
+    Check(await ambient.Command("rgb","""{"state":"ON","effect":"monitor","brightness":80,"color":{"r":12,"g":23,"b":34}}""",false,default)==204);
+    await Task.Delay(480);
+    Check(!ambient.FollowAccent && reads>0 && lampMock.Last==0xcc0000 && ambient.FadeMs==0);
+    Check(ambient.Current() is {Effect:"monitor",R:12,G:23,B:34});
+    var saved=File.ReadAllText(Path.Combine(ambientFolder.FullName,"chroma.enabled"));
+    int written=lampMock.Writes;
+    await Task.Delay(350);
+    Check(lampMock.Writes==written);
+    await ambient.SetFade(5000);
+    var trace=lampMock.Frames=new();
+    Volatile.Write(ref currentScreen,255);
+    await Task.Delay(550);
+    Check(lampMock.Last==204 && trace.Any(c=>(c&255)>0 && (c>>16)>0));
+    Check(saved==File.ReadAllText(Path.Combine(ambientFolder.FullName,"chroma.enabled")));
+    await ambient.Close();
+    ambient=Ambient();
+    await ambient.Start();
+    await ambient.Razer.Tick();
+    await Task.Delay(500);
+    Check(ambient.Current()?.Effect=="monitor" && lampMock.Last==204);
+    await ambient.SetFade(0);
+    await ambient.Manual("""{"state":"OFF"}""",false);
+    await Task.Delay(150);
+    int paused=reads;
+    await Task.Delay(350);
+    Check(lampMock.Last==0 && reads==paused);
+    await ambient.Manual("""{"state":"ON"}""",false);
+    await Task.Delay(500);
+    Check(lampMock.Last==204);
+    ambient.SessionChanged(true);
+    await Task.Delay(220);
+    paused=reads;
+    await Task.Delay(300);
+    Check(reads==paused && lampMock.Last==0);
+    ambient.SessionChanged(false);
+    await Task.Delay(500);
+    Check(reads>paused && lampMock.Last==204);
+    await ambient.Manual("""{"state":"ON","effect":"solid","color":{"r":0,"g":255,"b":0}}""",false);
+    await Task.Delay(320);
+    Check(lampMock.Last==0xcc00 && !ambient.FollowAccent);
+    Console.WriteLine("Monitor dominance, low light, local-only samples, independent fade, idle writes, power and restart passed");
+} finally {await ambient.Close();ambientFolder.Delete(true);}
 var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
 var legacyFolder=Path.Combine(migration,"old");
 var fresh=Path.Combine(migration,"new");

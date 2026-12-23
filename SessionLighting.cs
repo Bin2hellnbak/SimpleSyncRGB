@@ -36,6 +36,7 @@ sealed class SessionLighting(Func<bool?> readLock,params VendorLight[] lamps)
     readonly object gate=new();
     bool locked,asleep,locking;
     Task pending=Task.CompletedTask;
+    public bool Dark {get {lock(gate) return locked || asleep || locking;}}
     public Task Current {get {lock(gate) return pending;}}
 
     public Task Change(bool? session=null,bool? sleep=null,bool? request=null)

@@ -18,7 +18,7 @@ sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int 
         using var doc=JsonDocument.Parse(payload);
         string effect=doc.RootElement.TryGetProperty("effect",out var item)
             ? item.GetString() ?? throw new JsonException() : values.ContainsKey("Color") ? "solid" : Effect;
-        if(effect is not ("solid" or "cycle" or "wave")) throw new JsonException();
+        if(effect is not ("solid" or "cycle" or "wave" or "monitor")) throw new JsonException();
         var color=values.GetValueOrDefault("Color",R | G<<8 | B<<16);
         return new(values.GetValueOrDefault("AmbientLightingEnabled",Enabled?1:0)!=0,
             values.GetValueOrDefault("Brightness",Level),color&255,color>>8&255,color>>16&255,true,effect);
@@ -102,6 +102,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     long restoreDeadline;
     LightFrame shown,from;
     long? lastFadeTick;
+    int screen=-1;
+    long nextStatic;
     int duration,elapsed;
     int FadeTime=>readFade?.Invoke()??fadeMs;
     bool fading,scheduled,suspended,holdBlack;
@@ -132,7 +134,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         try {
             if(!enabled || monitor!=null || new FileInfo(flag).Length is <=1 or >1024) return;
             var saved=JsonSerializer.Deserialize<RgbState>(File.ReadAllBytes(flag));
-            if(saved is not {Controlled:true,Effect:"solid" or "cycle" or "wave",Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
+            if(saved is not {Controlled:true,Effect:"solid" or "cycle" or "wave" or "monitor",Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
                 return;
             // Never block the API or the driver gate waiting for Home Assistant.
             // A new command supersedes the saved colour immediately.
@@ -202,6 +204,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     void ResetOutput()
     {
         fading=false;
+        screen=-1;
         shown=default;
         lastFadeTick=null;
         Animate(false);
@@ -215,14 +218,46 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         shown=frame;
     }
 
+    internal bool Watching=>enabled && state is {Enabled:true,Level:>0,Effect:"monitor"};
+
+    LightFrame Destination(RgbState target,long now)
+    {
+        if(target.Effect!="monitor" || !target.Enabled) return LightFrame.Target(target,now);
+        if(screen<0) return shown;
+        int Scale(int shift)=>(((screen>>shift&255)*target.Level+50)/100)<<shift;
+        return new(Scale(0)|Scale(8)|Scale(16),0);
+    }
+
+    // A live sample never changes saved RGB, publishes state or acquires a busy driver.
+    internal void Sample(int rgb,long now)
+    {
+        if(!Watching || !gate.Wait(0)) return;
+        try {
+            if(!Watching || suspended || screen==rgb) return;
+            if(driver is AuraDriver {Static:true}) {
+                if(now<nextStatic) return;
+                nextStatic=now+1000;
+            }
+            screen=rgb;
+            if(appliedRevision==null || monitor==null) return;
+            from=shown;
+            elapsed=0;
+            duration=160;
+            lastFadeTick=now;
+            fading=from!=Destination(state,now);
+            Animate(fading);
+        } finally {gate.Release();}
+    }
+
     async Task Begin(RgbState target,bool reconnect,FadeTiming? timing=null)
     {
         long now=Environment.TickCount64;
         if(reconnect) shown=default;
+        if(target.Effect!="monitor" || !target.Enabled || !Watching) screen=-1;
         from=shown;
-        var end=LightFrame.Target(target,now);
+        var end=Destination(target,now);
         // Keep this transition on its original curve if the slider changes mid-fade.
-        duration=timing?.Duration??FadeTime;
+        duration=target is {Effect:"monitor",Enabled:true} ? 160 : timing?.Duration??FadeTime;
         fading=duration>0 && from!=end && driver is not AuraDriver {Static:true};
         if(!fading) {
             await Write(end,now);
@@ -242,7 +277,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         try {
             if(suspended || Environment.TickCount64-now>=50 || (!fading && !state.Animated) || monitor==null || appliedRevision==null ||
                 driver is IReconnectableRgb sdk && (!sdk.Online || sdk.Revision!=appliedRevision)) return;
-            var end=LightFrame.Target(state,now);
+            var end=Destination(state,now);
             if(driver is AuraDriver {Streaming:false} aura) {
                 if(!aura.Static) return;
                 // The static fallback reloads an XML effect, so send only the endpoint.
@@ -306,7 +341,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                     // existing SDK session. Never restart a fade or a wave here.
                     if(driver.RefreshSolid && !fading && !target.Animated) {
                         long now=Environment.TickCount64;
-                        await Write(LightFrame.Target(target,now),now);
+                        await Write(Destination(target,now),now);
                     }
                 }
             }
@@ -352,6 +387,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
         error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : driver is Chroma {DirectCase:true} ? "O11D · " : "") + (!state.Controlled ? "Ready · Vendor profile" :
 
+        Watching ? $"Monitor · {state.Level}%" :
         state.Animated ? $"Rainbow {state.Effect} · {state.Level}%" :
         state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by SimpleSyncRGB");
 

@@ -320,14 +320,7 @@ public partial class App : Application
         sections.Add(()=>welcome.Visibility=NoSystems()
             ? Visibility.Visible : Visibility.Collapsed);
         var editor=Editor();
-        var accentPanel=new StackPanel();
-        var follow=Option(accentPanel,"Follow Windows accent colour",
-            "Use the current accent now and whenever it changes. Lights that are off stay off.",
-            ()=>bridge.FollowAccent,async value=>{await Task.Run(()=>bridge.SetFollowAccent(value));});
-        sections.Add(()=>{
-            if(follow.IsEnabled && follow.IsOn!=bridge.FollowAccent) follow.IsOn=bridge.FollowAccent;
-        });
-        if(!firstChoice){stack.Children.Add(editor);stack.Children.Add(accentPanel);stack.Children.Add(status);}
+        if(!firstChoice){stack.Children.Add(editor);stack.Children.Add(status);}
         var systemsTitle=new TextBlock {Text="Lighting systems",FontSize=18,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
         stack.Children.Add(systemsTitle);
         sections.Add(()=>systemsTitle.Visibility=welcome.Visibility==Visibility.Visible?Visibility.Collapsed:Visibility.Visible);
@@ -428,7 +421,7 @@ public partial class App : Application
         AddLighting("ASUS Aura",bridge.Aura);
 
         stack.Children.Add(lighting);
-        if(firstChoice){stack.Children.Add(editor);stack.Children.Add(accentPanel);stack.Children.Add(status);}
+        if(firstChoice){stack.Children.Add(editor);stack.Children.Add(status);}
         var connect=new StackPanel {Margin=new Thickness(0,8,0,0)};
         var startup=new ComboBox {Width=165};
         startup.Items.Add("Off");
