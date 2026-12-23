@@ -6,12 +6,12 @@ namespace SimpleSyncRGB;
 sealed class DominantColour
 {
     const int Bins=24;
+    struct Band { public double Weight,Offset,Light,LightOffset; }
     int previous=-1;
     public int Pick(ReadOnlySpan<uint> pixels)
     {
-        Span<double> weights=stackalloc double[Bins];
-        Span<double> offsets=stackalloc double[Bins];
-        weights.Clear();offsets.Clear();
+        Span<Band> bands=stackalloc Band[Bins];
+        bands.Clear();
         double energy=0;
         foreach(uint pixel in pixels) {
             int r=(int)(pixel>>16&255),g=(int)(pixel>>8&255),b=(int)(pixel&255);
@@ -24,31 +24,66 @@ sealed class DominantColour
             h=(h+6)*Bins/6;
             int bin=(int)Math.Round(h);
             double weight=Math.Sqrt(delta/255.0);
-            weights[bin%Bins]+=weight;
-            offsets[bin%Bins]+=weight*(h-bin);
+            ref var band=ref bands[bin%Bins];
+            band.Weight+=weight;
+            band.Offset+=weight*(h-bin);
+            // Bright, colourful highlights carry more light than their dark surroundings.
+            double light=Math.Max(0,v-24)*delta;
+            band.Light+=light;
+            band.LightOffset+=light*(h-bin);
         }
         double value=Math.Clamp((energy/Math.Max(1,pixels.Length)-6)*1.14,0,255);
         int high=(int)Math.Round(value);
-        if(high<3) return 0;
+        if(energy==0) {previous=-1;return 0;}
+        if(high<3) high=0;
         double best=0;
         int winner=0;
         for(int i=0;i<Bins;i++) {
-            double score=weights[i]+.58*(weights[(i+Bins-1)%Bins]+weights[(i+1)%Bins]);
+            double score=bands[i].Weight+.58*(bands[(i+Bins-1)%Bins].Weight+bands[(i+1)%Bins].Weight);
             // Keep the previous hue when near-equal regions exchange a few pixels.
             if(i==previous) score*=1.18;
             if(score>best){best=score;winner=i;}
         }
-        if(best<Math.Max(1,pixels.Length*.012)) return high*0x010101;
-        previous=winner;
-        double sum=0,moment=0;
-        for(int i=-1;i<=1;i++) {
-            int bin=(winner+i+Bins)%Bins;
-            sum+=weights[bin];
-            moment+=offsets[bin]+i*weights[bin];
+        bool coloured=best>=Math.Max(1,pixels.Length*.012);
+        int normal=high*0x010101;
+        if(coloured && high>0) {
+            double sum=0,moment=0;
+            for(int i=-1;i<=1;i++) {
+                ref var band=ref bands[(winner+i+Bins)%Bins];
+                sum+=band.Weight;
+                moment+=band.Offset+i*band.Weight;
+            }
+            normal=Colour(high,winner+moment/sum,.9*Math.Min(1,best/Math.Max(1,pixels.Length*.055)));
+            previous=winner;
         }
-        double hue=((winner+moment/sum+Bins)%Bins)*6/Bins;
+
+        // For dark scenes, gather related highlights over a wider hue range.
+        // This keeps red embers and yellow flames together without averaging in
+        // unrelated colours. Require several samples and cap the glow at 14%.
+        const int limit=36;
+        if(high>=limit || best==0) return normal;
+        double support=0,lightSum=0,lightMoment=0;
+        for(int i=-4;i<=4;i++) {
+            ref var band=ref bands[(winner+i+Bins)%Bins];
+            support+=band.Weight;
+            lightSum+=band.Light;
+            lightMoment+=band.LightOffset+i*band.Light;
+        }
+        if(lightSum==0) return normal;
+        double confidence=Math.Clamp((support-3)/3,0,1);
+        int glow=(int)Math.Round(confidence*Math.Min(limit,2.15*Math.Sqrt(lightSum/pixels.Length)));
+        if(glow<3 || glow<=high) return normal;
+        previous=winner;
+        int highlight=Colour(glow,winner+lightMoment/lightSum,.92);
+        // Add only the missing brightness, so the normal colour takes over smoothly.
+        int Channel(int shift)=>((normal>>shift&255)+(int)Math.Round((highlight>>shift&255)*(glow-high)/(double)glow))<<shift;
+        return Channel(0)|Channel(8)|Channel(16);
+    }
+
+    static int Colour(int high,double bin,double saturation)
+    {
+        double hue=((bin+Bins)%Bins)*6/Bins;
         int sector=(int)hue;
-        double saturation=.9*Math.Min(1,best/Math.Max(1,pixels.Length*.055));
         int low=(int)Math.Round(high*(1-saturation));
         double fraction=hue-sector;
         int middle=low+(int)Math.Round((high-low)*(sector%2==0 ? fraction : 1-fraction));
