@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
-using System.Text.Json;
 
 namespace SimpleSyncRGB;
 
@@ -26,8 +25,7 @@ public partial class App
         head.Children.Add(preview);
         head.Children.Add(caption);
         panel.Children.Add(Line(head,power));
-        var mode=new ComboBox {ItemsSource=new[]{"Solid","Rainbow cycle","Rainbow wave","Follow Windows accent colour","Follow monitor colour","Vendor profile"},MinWidth=240};
-        string[] effects=["solid","cycle","wave","accent","monitor","profile"];
+        var mode=new ComboBox {ItemsSource=LightingEffect.All.Select(item=>item.Label).ToArray(),MinWidth=240};
         var level=new Slider {Minimum=1,Maximum=100,StepFrequency=1,Value=100,VerticalAlignment=VerticalAlignment.Center};
         var percent=new TextBlock {MinWidth=42,TextAlignment=TextAlignment.Right};
         var brightness=Line(level,percent);
@@ -119,14 +117,11 @@ public partial class App
             dirty=false;busy=true;
             int index=mode.SelectedIndex;
             if(index<0){busy=false;return;}
-            var body=index==5 ? """{"release":true}""" : JsonSerializer.Serialize(new {
-                state=power.IsOn?"ON":"OFF",brightness=(int)level.Value,effect=effects[index],
-                color=new {r=selected.R,g=selected.G,b=selected.B}});
-            bool vendorsOnly=index==5 || (power.IsOn && index is 1 or 2);
+            var body=LightingEffect.All[index].Body(power.IsOn,(int)level.Value,selected.R,selected.G,selected.B);
             try {
-                int code=await Task.Run(()=>bridge.Manual(body,vendorsOnly));
+                int code=await Task.Run(()=>bridge.Manual(body,false));
                 status.Text=code switch {
-                    204=>"",404=>index==4?"Enable a vendor lighting system for monitor sync.":vendorsOnly?"Enable a vendor below to use this effect.":"Enable a lighting system below.",
+                    204=>"",404=>index==4?"Enable a vendor lighting system for monitor sync.":LightingEffect.All[index].NeedsVendor?"Enable a vendor below to use this effect.":"Enable a lighting system below.",
                     _=>"Some devices are reconnecting. Check their status below."};
             } catch {status.Text="Could not apply lighting. Check the device settings below.";}
             finally {busy=false;Refresh();}
@@ -163,14 +158,13 @@ public partial class App
             if(dirty || busy || flyout.IsOpen || mode.IsDropDownOpen) return;
             syncing=true;
             var state=bridge.Current();
-            bool vendor=state is {Controlled:false};
             bool available=state!=null || bridge.DynamicEnabled;
             card.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             power.IsEnabled=mode.IsEnabled=level.IsEnabled=colour.IsEnabled=available;
             palette.IsHitTestVisible=available;
             card.Opacity=available?1:.55;
             power.IsOn=state?.Enabled==true;
-            mode.SelectedIndex=bridge.FollowAccent?3:vendor?5:state?.Effect switch {"cycle"=>1,"wave"=>2,"monitor"=>4,_=>0};
+            mode.SelectedIndex=LightingEffect.Selected(state,bridge.FollowAccent);
             if(state!=null) {
                 selected=Color.FromArgb(255,(byte)state.R,(byte)state.G,(byte)state.B);
                 level.Value=state.Level==0?100:state.Level;

@@ -8,6 +8,7 @@
 <DefineConstants>TESTING</DefineConstants>
 </PropertyGroup>
 <ItemGroup>
+<Compile Include="../LightingMenu.cs"/>
 <Compile Include="../MonitorColour.cs"/>
 <Compile Include="../Updates.cs"/>
 <Compile Include="../SignIn.cs"/><Compile Include="../SessionLighting.cs"/><Compile Include="../Engine.cs"/><Compile Include="../Server.cs"/>

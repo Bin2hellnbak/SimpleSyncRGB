@@ -1,4 +1,5 @@
 using SimpleSyncRGB;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using System.Text.Json;
 
@@ -70,7 +71,10 @@ try {
     try {
         var lighting=new Engine(folder.FullName,Path.Combine(folder.FullName,"legacy"),false);
         Check(TrayPower.For(lighting.Current())==null);
+        MenuChecks.Verify(lighting,null);
         await lighting.EnableDynamic(true);
+        MenuChecks.Verify(lighting,"solid");
+        Check(LightingMenu.Read(lighting).Choice(LightingMenu.FirstEffect+4)==null);
         var on=TrayPower.For(lighting.Current())!.Value;
         Check(on.Label=="Turn on" && await lighting.Manual(on.Body,false)==204);
         Check(Lighting.Read()==new Light(true,72,23,197,250,false,0));
@@ -98,6 +102,7 @@ try {
         var again=new Engine(folder.FullName,Path.Combine(folder.FullName,"legacy"),false);
         await again.Start();
         Check(again.FollowAccent && Lighting.Read().R==accent.R);
+        MenuChecks.Verify(again,"accent");
         Check(await again.Command("follow_accent","""{"value":false}""",false,default)==204);
         await again.ApplyAccent(100,90,80);
         Check(!again.FollowAccent && Lighting.Read()==new Light(false,72,accent.R,accent.G,accent.B,false,0));
@@ -262,6 +267,20 @@ try {
     await Task.Delay(320);
     Check(lampMock.Last==0xcc00 && !ambient.FollowAccent);
     Console.WriteLine("Monitor dominance, low light, local-only samples, independent fade, idle writes, power and restart passed");
+    var menu=LightingMenu.Read(ambient);
+    MenuChecks.Verify(ambient,"solid");
+    Check(menu.Choice(0)==null && menu.Choice(uint.MaxValue)==null);
+    Check(await ambient.Command("rgb","""{"state":"OFF","brightness":42,"effect":"wave"}""",false,default)==204);
+    MenuChecks.Verify(ambient,"wave");
+    foreach(var code in new[]{"cycle","wave","accent","monitor","solid","profile"}) {
+        var choice=menu.Choice(LightingMenu.FirstEffect+(uint)Array.FindIndex(LightingEffect.All,x=>x.Code==code));
+        Check(choice!=null && await choice.Apply(ambient)==204);
+        MenuChecks.Verify(ambient,code);
+        if(code!="profile") Check(ambient.Current() is {Enabled:true,Level:42});
+    }
+    Check(ambient.Current()?.Controlled==false && !ambient.FollowAccent);
+    Check(!ambient.ScreenUnavailable);
+    Console.WriteLine("Native tray effect names, checkmarks, command routing, remote change, brightness and release passed");
 } finally {await ambient.Close();ambientFolder.Delete(true);}
 var migration=Directory.CreateTempSubdirectory("SimpleSyncRGB-test-").FullName;
 var legacyFolder=Path.Combine(migration,"old");
@@ -721,4 +740,47 @@ sealed class FakeRgb : IRgbDriver
     public Task Check()=>Fail ? Task.FromException(new IOException()) : Task.CompletedTask;
     public Task Set(int color){if(Fail) throw new IOException(); Last=color;return Task.CompletedTask;}
     public Task Release(){Last=null;return Task.CompletedTask;}
+}
+
+static class MenuChecks
+{
+    [DllImport("user32")] static extern int GetMenuItemCount(nint menu);
+    [DllImport("user32")] static extern nint GetSubMenu(nint menu,int position);
+    [DllImport("user32")] static extern uint GetMenuItemID(nint menu,int position);
+    [DllImport("user32")] static extern uint GetMenuState(nint menu,uint item,uint flags);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetMenuString(nint menu,uint item,System.Text.StringBuilder text,int size,uint flags);
+    static string Label(nint menu,uint index)
+    {
+        var text=new System.Text.StringBuilder(80);
+        GetMenuString(menu,index,text,text.Capacity,0x400);
+        return text.ToString();
+    }
+
+    public static void Verify(Engine engine,string? selected)
+    {
+        var options=LightingMenu.Read(engine);
+        nint menu=options.Create();
+        try {
+            int count=selected==null?2:4;
+            if(menu==0 || GetMenuItemCount(menu)!=count || Label(menu,0)!="Open app" || Label(menu,(uint)count-1)!="Exit")
+                throw new Exception("Tray root");
+            if(selected==null) return;
+            nint child=GetSubMenu(menu,2);
+            string[] expected=engine.HasVendor
+                ? ["Solid","Rainbow cycle","Rainbow wave","Follow Windows accent colour","Follow monitor colour","Vendor profile"]
+                : ["Solid","Follow Windows accent colour"];
+            if(Label(menu,1)!=options.Power?.Label || Label(menu,2)!="Effect" || GetMenuItemCount(child)!=expected.Length)
+                throw new Exception("Effect submenu");
+            int checkedItems=0;
+            for(int i=0;i<expected.Length;i++) {
+                uint id=GetMenuItemID(child,i);
+                var choice=options.Choice(id);
+                bool marked=(GetMenuState(child,id,0)&8)!=0;
+                if(marked) checkedItems++;
+                if(Label(child,(uint)i)!=expected[i] || choice?.Label!=expected[i] || marked!=(choice.Code==selected))
+                    throw new Exception("Tray effect mismatch");
+            }
+            if(checkedItems!=1) throw new Exception("Expected one selected effect");
+        } finally {if(menu!=0) LightingMenu.DestroyMenu(menu);}
+    }
 }

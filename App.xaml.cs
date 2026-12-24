@@ -42,7 +42,9 @@ public partial class App : Application
         var dispatcher=window.DispatcherQueue;
         tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>dispatcher.TryEnqueue(Quit),
             bridge.DevicesChanged,bridge.PowerChanged,bridge.SessionChanged,
-            ()=>TrayPower.For(bridge.Current()),action=>dispatcher.TryEnqueue(()=>ApplyTrayPower(action)));
+            ()=>LightingMenu.Read(bridge),
+            action=>dispatcher.TryEnqueue(()=>ApplyTray(()=>bridge.Manual(action.Body,false))),
+            effect=>dispatcher.TryEnqueue(()=>ApplyTray(()=>effect.Apply(bridge))));
         bridge.Changed+=()=>dispatcher.TryEnqueue(()=>{if(!quitting && window.Content!=null) Refresh();});
         running=Task.Run(async ()=>{
             await bridge.Start();
@@ -53,13 +55,13 @@ public partial class App : Application
         if(Update.Installed) _=WatchUpdates(cancel.Token);
     }
 
-    async void ApplyTrayPower(TrayPower action)
+    async void ApplyTray(Func<Task<int>> apply)
     {
         if(quitting) return;
         try {
-            int code=await Task.Run(()=>bridge.Manual(action.Body,vendorsOnly:false));
+            int code=await Task.Run(apply);
             if(!quitting) status.Text=code==204?"":"Some devices are reconnecting. Check their status below.";
-        } catch {if(!quitting) status.Text="Could not change lighting power. Check your lighting systems.";}
+        } catch {if(!quitting) status.Text="Could not apply the lighting change. Check your lighting systems.";}
     }
 
     async Task ReleaseStandalone()
