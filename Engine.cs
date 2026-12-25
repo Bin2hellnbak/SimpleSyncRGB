@@ -239,7 +239,8 @@ sealed class Engine
         var icue=new Icue();
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,Signal,rgbReady.Task,readFade:()=>FadeMs);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),razerDriver??chroma,Signal,rgbReady.Task,readFade:()=>FadeMs);
-        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),Signal,rgbReady.Task,readFade:()=>FadeMs);
+        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura,
+            Path.Combine(Folder,"aura.targets")),Signal,rgbReady.Task,readFade:()=>FadeMs);
         icue.Devices.Conflict=d=>Aura.Enabled && d.Kind is (512 or 1024) ? "Managed by Aura" :
             RgbDevices.Reserved(d,false,Razer.Enabled);
         Aura.Devices!.Conflict=d=>RgbDevices.Reserved(d,Corsair.Enabled,Razer.Enabled);

@@ -60,6 +60,10 @@ For the **Lian Li O11 Dynamic Razer Edition** (1532:0F13), SimpleSyncRGB keeps o
 - Direct Aura uses [SDK LED order and matrix dimensions](https://www.asus.com/microsite/aurareadydevportal/interface_aura_service_lib_1_1_i_aura_sync_device.html). Identical names and types are numbered in discovery order. Recheck switches after reordering identical devices. The slower fallback only covers motherboard and GPU, and won't override custom selections.
 
 
+### ASUS recovery
+
+SimpleSyncRGB remembers whether a motherboard and graphics card have participated in sync. It stores two flags locally in `aura.targets`, without device names. If one disappears, the ASUS row shows which one is missing. The app checks again with increasing delays of up to two minutes and reapplies the current lighting when ASUS makes the device available again. Static mode can return to direct control without restarting the tray app. Recovery never restarts Windows services. If a device stays missing, check whether Armoury Crate lists it in Aura Sync.
+
 ## Build
 
 Use Windows 11 x64, the .NET 10 SDK and Inno Setup 6. The build script checks the pinned iCUE SDK archive and creates two installers under bin/Setup.

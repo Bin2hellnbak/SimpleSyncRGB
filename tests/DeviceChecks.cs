@@ -4,6 +4,80 @@ using System.Text;
 static class DeviceChecks
 {
     static void Assert(bool pass) {if(!pass) throw new Exception("RGB inventory regression");}
+    // Same stdin/stdout protocol as the isolated worker. Fail if recovery
+    // writes black, repeats the first colour or restores an old frame.
+    public static void MockWorker()
+    {
+        foreach(var (request,reply) in new[]{("7C0202","2"),("0000FF","2"),("check","3"),("0000FF","3")}) {
+            if(Console.ReadLine()!=request) {Console.Error.WriteLine("error");return;}
+            Console.Error.WriteLine(reply);
+        }
+        if(Console.ReadLine()!=null) Console.Error.WriteLine("error");
+    }
+    internal static async Task RestoreBoard()
+    {
+        string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".targets");
+        File.WriteAllText(path,"3");
+        var driver=new AuraDriver(history:path);
+        async Task Until(Func<bool> test) {
+            for(int i=0;i<500 && !test();i++) await Task.Delay(10);
+            Assert(test());
+        }
+        try {
+            await driver.Set(0x7C0202);
+            await Until(()=>driver.Status.Contains("Motherboard missing"));
+            await driver.Set(0x0000FF);
+            await Until(()=>!driver.FramePending);
+            await driver.Check();
+            await Until(()=>driver.Status=="Static · Motherboard + GPU");
+            Assert(File.ReadAllText(path)=="3");
+        } finally {await driver.Release();File.Delete(path);}
+        Console.WriteLine("ASUS worker restored the latest colour after GPU-only startup without a black frame");
+    }
+    internal static void Recovery()
+    {
+        string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".targets");
+        var board=new RgbDevice("board","board","",65536);
+        var gpu=new RgbDevice("gpu","gpu","",131072);
+        var strip=new RgbDevice("strip","strip","",0x11000);
+        try {
+            var watch=new AuraRecovery(path);
+            watch.ObserveDirect([gpu,strip],3,3);
+            Assert(watch.Missing==0 && !watch.Due(0,false));
+            watch.Observe(3);
+            Assert(File.ReadAllText(path)=="3");
+            watch=new AuraRecovery(path);
+            watch.Observe(2);
+            Assert(watch.Missing==1 && watch.Warning.Contains("Motherboard"));
+            Assert(!watch.CanReplace(1) && !watch.CanReplace(2) && watch.CanReplace(3));
+            Assert(watch.Due(0,true) && !watch.Due(14999,true) && watch.Due(15000,true));
+            watch.Observe(2);
+            Assert(!watch.Due(30000,true) && watch.Due(45000,true) && watch.Due(105000,true));
+            Assert(!watch.Due(220000,true) && watch.Due(225000,true));
+            Assert(!watch.NeedsWrite(2) && watch.NeedsWrite(3) && watch.Missing==1);
+            watch.Observe(3);
+            Assert(!watch.NeedsWrite(3) && watch.Warning=="" && !watch.Due(300000,false));
+            Assert(!watch.NeedsWrite(2) && watch.Missing==1);
+            Assert(!watch.NeedsWrite(0) && watch.Missing==3);
+            Assert(watch.NeedsWrite(2));
+            watch.ObserveDirect([gpu],1,1);
+            Assert(watch.Missing==1);
+            watch.ObserveDirect([gpu,board],3,3);
+            Assert(watch.Missing==0);
+            watch.ObserveDirect([gpu,board],3,2);
+            Assert(watch.Missing==2);
+            watch.ObserveDirect([board,gpu],2,2);
+            Assert(watch.Missing==0 && File.ReadAllText(path)=="2");
+            watch=new AuraRecovery(path);
+            watch.ObserveDirect([gpu],1,1);
+            Assert(watch.Missing==0);
+            File.WriteAllText(path,"bad");
+            watch=new AuraRecovery(path);
+            watch.Observe(1);
+            Assert(watch.Missing==0 && watch.CanReplace(1));
+        } finally {File.Delete(path);}
+        Console.WriteLine("ASUS partial device recovery, persistence, selection, handoff and bounded retries passed");
+    }
     public sealed class Pixel {public uint Color {get;set;}}
     public sealed class Device(uint type,string name,int width=4) {
         public uint Type=>type;

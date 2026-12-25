@@ -336,6 +336,10 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                     signal();
                 } else {
                     await driver.Check();
+                    // Static Aura pauses the animation timer. Resume at the
+                    // current phase when recovery promotes it to direct mode.
+                    if(driver is AuraDriver {Streaming:true} && target.Animated && !scheduled)
+                        Animate(true);
                     // A live service PID does not mean the pipe or device still
                     // has our colour. Reassert the current endpoint through the
                     // existing SDK session. Never restart a fade or a wave here.

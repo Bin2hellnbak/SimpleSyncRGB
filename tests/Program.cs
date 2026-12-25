@@ -4,6 +4,10 @@ using Microsoft.Win32;
 using System.Text.Json;
 
 void Check(bool ok) { if (!ok) throw new Exception("Check failed"); }
+if(args is ["--aura-worker"]) {
+    DeviceChecks.MockWorker();
+    return;
+}
 if(args.Contains("--check-updates")){
     var live=await Update.Check(CancellationToken.None);
     Console.WriteLine($"Verified release metadata for {live?.Version} ({live?.Size} bytes)");
@@ -38,6 +42,8 @@ if(args.Contains("--benchmark-screen")) {
     return;
 }
 await UpdateTests.Run();
+DeviceChecks.Recovery();
+await DeviceChecks.RestoreBoard();
 var watch=new AuraProfileWatch();
 watch.Start(100);
 Check(!watch.Changed(100,1000) && !watch.Changed(0,1500));
@@ -333,6 +339,9 @@ var fixture="<root><header>AURA_3.0</header><app>AuraSync</app><viewport>"+
     "</viewport><effectList>"+string.Concat(kinds.Select((_,i)=>$"<effect key='StaticSingleEff{i}'><initColor><hue>0</hue><saturation>0</saturation><lightness>0</lightness></initColor></effect>"))+
     "</effectList></root>";
 var painted=AuraDriver.Paint(fixture,inventory,0xff00f2);
+var onlyGpu=inventory.Replace("Mainboard_Master","Disconnected");
+Check(AuraDriver.LiveMask(onlyGpu)==2 && AuraDriver.LiveMask(inventory)==3);
+Check(AuraDriver.Paint(fixture,onlyGpu,0x7c0202).Applied==2);
 Check(painted.Applied==3);
 Check(System.Xml.Linq.XElement.Parse(painted.Script).Descendants("hue").Select(h=>h.Value).SequenceEqual(["0.824837","0.824837","0","0"]));
 Check(AuraDriver.Paint(fixture,inventory.Replace("VGA card","Disconnected"),0).Applied==1);

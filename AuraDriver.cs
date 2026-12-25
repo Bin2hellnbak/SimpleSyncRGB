@@ -11,7 +11,7 @@ namespace SimpleSyncRGB;
 
 // Isolate slow or unavailable ASUS service calls from the tray and HTTPS server.
 // Inherited anonymous pipes carry only RGB integers and device status.
-sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDriver
+sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : IRgbDriver,IDeviceDriver
 {
     public RgbDevices Devices {get;}=new();
     public static string Label(uint kind)=>kind switch {
@@ -51,14 +51,16 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
     }
 
     Process? worker;
-    readonly record struct Output(int Color,int Phase=0,int Level=0);
+    readonly record struct Output(int Color,int Phase=0,int Level=0,bool Probe=false);
+    readonly AuraRecovery recovery=new(history);
+    Output latest;
     Channel<Output>? updates;
     Task? pump;
     CancellationTokenSource? cancel;
     int service,directId;
     bool reconnectBlend;
     volatile string status="Connecting to Aura";
-    public string Status=>status;
+    public string Status=>status+(Static || Streaming ? recovery.Warning : "");
 
     // LightingService can reload its black profile after input or unlock while
     // the same SDK objects still acknowledge every write. Watch metadata only.
@@ -76,10 +78,14 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
 
     static int ServiceId(string name="LightingService")
     {
+#if TESTING
+        return name=="LightingService"?1:0;
+#else
         var processes=Process.GetProcessesByName(name);
         try {return processes.FirstOrDefault(p=>p.SessionId==0)?.Id ??
             (name=="LightingService" ? throw new IOException() : 0);}
         finally {foreach(var process in processes) process.Dispose();}
+#endif
     }
 
     internal static Channel<T> Queue<T>()=>Channel.CreateBounded<T>(new BoundedChannelOptions(1) {
@@ -115,6 +121,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
             cancel=new();
             pump=Run(updates.Reader,directId!=0,cancel.Token);
         }
+        latest=color;
         if(pump!.IsCompleted || !updates.Writer.TryWrite(color)) throw new IOException();
         return Task.CompletedTask;
     }
@@ -132,6 +139,48 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
     internal static byte[] BlendPacket(int rgb,int phase,int level)=>
         [(byte)rgb,(byte)(rgb>>8),(byte)(rgb>>16),(byte)phase,(byte)(phase>>8),(byte)level];
 
+    static NamedPipeClientStream Pipe(int version)=>new(".","DeskLink.Aura.RGB."+version,PipeDirection.InOut,
+        PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
+
+    static Process Worker()=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
+        UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
+        WorkingDirectory=AppContext.BaseDirectory
+    }) ?? throw new IOException();
+
+    // Enumeration alone doesn't take control. Keep the static worker serving
+    // commands until a new SDK session can cover the working devices too.
+    sealed record Candidate(NamedPipeClientStream Pipe,RgbDevice[] Devices);
+    static async Task<Candidate?> TryDirect(CancellationToken stop)
+    {
+        var pipe=Pipe(4);
+        try {
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
+            timeout.CancelAfter(45000);
+            await pipe.ConnectAsync(250,timeout.Token);
+            await pipe.WriteAsync(new byte[]{68,76,66,52},timeout.Token);
+            return new(pipe,await Inventory(pipe,timeout.Token));
+        } catch(Exception) {
+            pipe.Dispose();
+            return null;
+        }
+    }
+
+    // Don't drop an active direct session to rescan a board still absent
+    // from LightingService. Isolate even read-only COM calls from rendering.
+    static async Task<int> QueryLive(CancellationToken stop)
+    {
+        try {
+            using var process=Worker();
+            try {
+                await process.StandardInput.WriteLineAsync("?");
+                process.StandardInput.Close();
+                var result=await process.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(8),stop);
+                return int.TryParse(result,out int mask) && mask is >=0 and <=3 ? mask : 0;
+            } finally {if(!process.HasExited) process.Kill();}
+        } catch {return 0;}
+    }
+
+    Task<int>? live;
     async Task Run(ChannelReader<Output> reader,bool tryDirect,CancellationToken stop)
     {
         if(tryDirect) {
@@ -144,9 +193,9 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
             }
             tryDirect=waitForCorsair?.Invoke()!=true;
         }
-        static NamedPipeClientStream Pipe(int version)=>new(".","DeskLink.Aura.RGB."+version,PipeDirection.InOut,
-            PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
         using var multi=Pipe(4);
+        Task<Candidate?>? probe=null;
+        Candidate? upgrade=null;
         RgbDevice[]? inventory=null;
         using var blend=Pipe(3);
         using var modern=Pipe(2);
@@ -155,6 +204,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         bool cold=true;
         ulong lastMask=0,lastAck=0;
         long partialSince=0;
+        using var probing=CancellationTokenSource.CreateLinkedTokenSource(stop);
         try {
             if(tryDirect) {
                 status="Connecting to direct Aura";
@@ -182,13 +232,40 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
             }
             await Drain(reader,async value=>{
                 stop.ThrowIfCancellationRequested();
+                if(!tryDirect && worker!=null) {
+                    if(probe is {IsCompleted:true}) {
+                        var candidate=await probe;
+                        probe=null;
+                        if(candidate!=null) {
+                            ulong selection=RgbDevices.Mask(candidate.Devices,Devices.Enabled);
+                            int coverage=AuraRecovery.Kinds(candidate.Devices,selection);
+                            if(!Devices.HasOverrides && recovery.CanReplace(coverage)) {
+                                upgrade=candidate;
+                                direct=candidate.Pipe;
+                                inventory=candidate.Devices;
+                                Devices.Publish(inventory);
+                                tryDirect=cold=true;
+                            } else candidate.Pipe.Dispose();
+                        }
+                    }
+                    if(!tryDirect && probe==null && (value.Probe || directId!=0) &&
+                        recovery.Due(Environment.TickCount64,true)) {
+                        if(directId!=0 && waitForCorsair?.Invoke()!=true) probe=TryDirect(probing.Token);
+                        if(value.Probe) {
+                            await worker.StandardInput.WriteLineAsync("check");
+                            var result=await worker.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10),stop);
+                            if(!int.TryParse(result,out int eligible) || eligible is <0 or >3) throw new IOException();
+                            if(!recovery.NeedsWrite(eligible)) return;
+                        }
+                    } else if(value.Probe && !tryDirect) return;
+                }
                 bool wave=value.Level>0;
                 int uniform=Rainbow.Overlay(value.Color,value.Phase,value.Level);
                 if(tryDirect) {
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
                     timeout.CancelAfter(cold ? 45000 : 2000);
                     try {
-                        if(direct==multi) {
+                        if(direct==multi || upgrade!=null) {
                             reconnectBlend=true;
                             if(inventory==null) {
                                 await direct.WriteAsync(new byte[]{68,76,66,52},timeout.Token);
@@ -205,15 +282,26 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                             if(mask!=ack) {
                                 long now=Environment.TickCount64;
                                 if(partialSince==0) partialSince=now;
-                                else if(now-partialSince>=10000) throw new IOException();
+                                else if(now-partialSince>=10000 && AuraRecovery.Kinds(inventory,mask&~ack)==0)
+                                    throw new IOException();
                             }
                             if(cold || mask!=lastMask || ack!=lastAck) {
                                 lastMask=mask;lastAck=ack;
+                                recovery.ObserveDirect(inventory,mask,ack);
+                                if(worker!=null) profile.Start(ProfileStamp());
                                 var selected=inventory.Where((d,i)=>(ack&(1UL<<i))!=0).ToArray();
                                 status=ack==0?"Direct · No devices selected":
                                     ack!=mask?"Direct · Some devices unavailable":
                                     selected.Length==2 && selected.Any(d=>d.Kind==65536) && selected.Any(d=>d.Kind==131072)
                                     ?"Direct · Motherboard + GPU":"Direct · "+selected.Length+" connected";
+                            }
+                            if(worker!=null) {
+                                // The direct frame already owns the LEDs. Don't
+                                // let the outgoing worker restore an old profile.
+                                await worker.StandardInput.WriteLineAsync("handoff");
+                                worker.StandardInput.Close();
+                                worker.Dispose();
+                                worker=null;
                             }
                             cold=false;
                             return;
@@ -230,6 +318,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                             await SendDirect(direct,old,timeout.Token,direct==modern);
                         }
                         cold=false;
+                        recovery.Observe(3);
                         status=wave && direct==legacy ? "Direct · Update Aura for wave" : "Direct · Motherboard + GPU";
                         return;
                     }
@@ -241,18 +330,18 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                 }
                 // Never let a legacy whole-profile write bypass device exclusions.
                 if(Devices.HasOverrides || inventory!=null) throw new IOException();
-                worker??=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
-                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
-                    WorkingDirectory=AppContext.BaseDirectory
-                }) ?? throw new IOException();
+                worker??=Worker();
                 await worker.StandardInput.WriteLineAsync(uniform.ToString("X6"));
                 string? reply=await worker.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15),stop);
                 status=reply switch {
                     "1"=>"Static · Motherboard", "2"=>"Static · GPU", "3"=>"Static · Motherboard + GPU", _=>throw new IOException()
                 };
+                recovery.Observe(reply![0]-'0');
             });
         }
         finally {
+            upgrade?.Pipe.Dispose();
+            if(probe!=null) {probing.Cancel();(await probe)?.Pipe.Dispose();}
             using var process=worker;
             worker=null;
             if(process!=null && !process.HasExited) {
@@ -263,16 +352,32 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         }
     }
 
-    public Task Check()
+    public async Task Check()
     {
-        if(pump==null || pump.IsCompleted || worker?.HasExited==true ||
-           ServiceId()!=service || ServiceId("DeskLinkAura")!=directId) throw new IOException();
-        return Task.CompletedTask;
+        if(pump==null || pump.IsCompleted || ServiceId()!=service) throw new IOException();
+        int current=ServiceId("DeskLinkAura");
+        if(current!=directId) {
+            if(!Static) throw new IOException();
+            directId=current;
+            recovery.RetrySoon();
+        }
+        if(Static && !FramePending) updates!.Writer.TryWrite(latest with {Probe=true});
+        if(!Streaming || recovery.Missing==0) {if(live is {IsCompleted:true}) live=null;return;}
+        if(live is {IsCompleted:true}) {
+            int available=await live;
+            live=null;
+            if((available&recovery.Missing)!=0 && waitForCorsair?.Invoke()!=true) {
+                await Release();
+                await Enqueue(latest);
+            }
+        } else if(live==null && recovery.Due(Environment.TickCount64,false))
+            live=QueryLive(cancel!.Token);
     }
 
     public async Task Release()
     {
         cancel?.Cancel();
+        if(live!=null) {await live;live=null;}
         updates?.Writer.TryComplete();
         if(pump!=null) try {await pump;} catch {}
         cancel?.Dispose();
@@ -336,6 +441,9 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         return (root.ToString(SaveOptions.DisableFormatting),applied);
     }
 
+    internal static int LiveMask(string devices)=>Parse(devices).Element("devicelist")!.Elements("device")
+        .Aggregate(0,(mask,d)=>mask|Mask((string?)d.Element("type")));
+
     static string ReadScript()
     {
         if(new FileInfo(ScriptPath).Length is <=0 or >524288) throw new InvalidDataException();
@@ -352,11 +460,19 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         object? service=null;
         string? original=null,last=null;
         try {
-            while(Console.ReadLine() is {Length:6} input &&
-                int.TryParse(input,NumberStyles.HexNumber,CultureInfo.InvariantCulture,out int color)) {
+            while(Console.ReadLine() is {} input) {
+                if(input=="handoff") {original=null;return;}
                 service??=Activator.CreateInstance(Type.GetTypeFromCLSID(Mediator,true)!)!;
                 string devices=((dynamic)service).get_QueryAllDevice();
+                if(input=="?") {Console.Error.WriteLine(LiveMask(devices));return;}
                 var current=ReadScript();
+                if(input=="check") {
+                    int eligible=0;
+                    try {eligible=Paint(current,devices,0).Applied;} catch(InvalidDataException) {}
+                    Console.Error.WriteLine(eligible);
+                    continue;
+                }
+                if(input.Length!=6 || !int.TryParse(input,NumberStyles.HexNumber,CultureInfo.InvariantCulture,out int color)) return;
                 var (script,mask)=Paint(current,devices,color);
                 if(current.Trim()!=last?.Trim()) original=current;
                 Apply(service,script);
@@ -364,7 +480,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                 Console.Error.WriteLine(mask);
             }
         }
-        catch(Exception) {Console.Error.WriteLine("0");}
+        catch(Exception) {Console.Error.WriteLine("error");}
         finally {
             // A newer Armoury Crate choice belongs to the user. Leave it alone.
             if(service!=null && original!=null && last!=null) {
@@ -372,6 +488,90 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
             }
         }
     }
+}
+
+// Only remember the two fixed, independently addressable ASUS classes.
+// Don't persist device names or treat unplugged peripherals as failures.
+sealed class AuraRecovery
+{
+    readonly string? path;
+    int known;
+    volatile int missing;
+    int working;
+    long next;
+    int attempts;
+    public int Missing=>missing;
+    public string Warning=>missing switch {
+        1=>" · Motherboard missing, retrying",
+        2=>" · GPU missing, retrying",
+        3=>" · Motherboard and GPU missing, retrying",
+        _=>""
+    };
+
+    public AuraRecovery(string? path)
+    {
+        this.path=path;
+        try {
+            if(path!=null && File.Exists(path) && new FileInfo(path).Length==1 &&
+                File.ReadAllText(path) is [>= '1' and <= '3'] text) known=text[0]-'0';
+        } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
+    }
+
+    public static int Kinds(RgbDevice[] list,ulong mask)
+    {
+        int value=0;
+        for(int i=0;i<list.Length;i++) if((mask&(1UL<<i))!=0)
+            value|=list[i].Kind switch {65536=>1,131072=>2,_=>0};
+        return value;
+    }
+
+    public void ObserveDirect(RgbDevice[] list,ulong selected,ulong ack)
+    {
+        int present=Kinds(list,ulong.MaxValue);
+        int enabled=Kinds(list,selected);
+        Observe(Kinds(list,ack),present&~enabled,enabled);
+    }
+
+    public void Observe(int applied,int disabled=0,int expected=0)
+    {
+        int updated=(known|applied|expected)&~disabled;
+        if(updated!=known) {
+            known=updated;
+            if(path!=null) try {
+                File.WriteAllText(path+".tmp",known.ToString(CultureInfo.InvariantCulture));
+                File.Move(path+".tmp",path,true);
+            } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
+        }
+        working=applied;
+        int absent=known&~applied;
+        if(absent!=missing) RetrySoon();
+        missing=absent;
+    }
+
+    public bool NeedsWrite(int eligible)
+    {
+        // Removing an unavailable device doesn't require a colour write.
+        // Only add it back to 'working' after we actually apply a frame.
+        bool returned=(eligible&~working)!=0;
+        Observe(working&eligible);
+        return returned;
+    }
+
+    public bool CanReplace(int coverage)=>coverage!=0 && (coverage&working)==working &&
+        (missing==0 || (coverage&missing)!=0);
+
+    public void RetrySoon() {lock(this) {attempts=0;next=0;}}
+
+    public bool Due(long now,bool fallback)
+    {
+        lock(this) {
+            if(now<next || (!fallback && missing==0)) return false;
+            next=now+(attempts switch {0=>15000,1=>30000,2=>60000,_=>120000});
+            attempts=Math.Min(3,attempts+1);
+            return true;
+        }
+    }
+
 }
 
 // Ignore a temporarily missing profile during replacement. If a second change
