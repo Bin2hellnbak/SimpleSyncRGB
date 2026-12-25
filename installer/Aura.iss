@@ -62,17 +62,19 @@ var
   Host: String;
 begin
   if Step <> ssPostInstall then Exit;
-  if Upgrading then begin
-    if not SC('start DeskLinkAura') then RaiseException('Could not restart DeskLink Aura.');
-    Exit;
+  if not Upgrading then begin
+    Host := ExpandConstant('{app}\DeskLinkAura.exe');
+    if not Exec(Host, '--owner', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException('Cannot restrict the lighting pipe to this account.');
+    if not SC('create DeskLinkAura binPath= "\"' + Host + '\"" start= auto DisplayName= "DeskLink Aura"') then
+      RaiseException('Could not register DeskLink Aura.');
   end;
-  Host := ExpandConstant('{app}\DeskLinkAura.exe');
-  if not Exec(Host, '--owner', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    RaiseException('Cannot restrict the lighting pipe to this account.');
-  if not SC('create DeskLinkAura binPath= "\"' + Host + '\"" start= auto DisplayName= "DeskLink Aura"') then
-    RaiseException('Could not register DeskLink Aura.');
+  if not SC('failure DeskLinkAura reset= 3600 actions= restart/15000/restart/60000/restart/120000') then begin
+    if Upgrading then SC('start DeskLinkAura') else SC('delete DeskLinkAura');
+    RaiseException('Could not configure automatic Aura recovery.');
+  end;
   if not SC('start DeskLinkAura') then begin
-    SC('delete DeskLinkAura');
+    if not Upgrading then SC('delete DeskLinkAura');
     RaiseException('Could not start DeskLink Aura.');
   end;
 end;

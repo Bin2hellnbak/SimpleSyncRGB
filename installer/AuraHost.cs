@@ -7,9 +7,9 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading;
 #if !TESTING
 using System.ServiceProcess;
-using System.Threading;
 using Microsoft.Win32;
 
 sealed class AuraHost : ServiceBase
@@ -22,8 +22,30 @@ sealed class AuraHost : ServiceBase
     volatile bool stopping;
     Thread thread;
     NamedPipeServerStream endpoint;
+    readonly AuraDeadline deadline=new AuraDeadline();
+    Timer watchdog;
 
     [DllImport("kernel32.dll")] static extern bool SetDefaultDllDirectories(uint flags);
+    [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out long ticks);
+
+    // Unbiased time excludes sleep. Only time vendor calls, never time
+    // waiting for a tray command or a client reading its reply.
+    static long AwakeMs()
+    {
+        long ticks;
+        return QueryUnbiasedInterruptTime(out ticks) ? ticks/10000 : 0;
+    }
+    void InSdk(bool active)
+    {
+        deadline.Set(active ? AwakeMs() : 0);
+    }
+    void CheckSdk(object state)
+    {
+        // A hung in-process COM call cannot be cancelled by closing its pipe.
+        // Windows recovery restarts only this dedicated service with backoff.
+        if(!stopping && deadline.Expired(AwakeMs()) && !stopping)
+            Process.GetCurrentProcess().Kill();
+    }
 
     public static void Main(string[] args)
     {
@@ -50,6 +72,7 @@ sealed class AuraHost : ServiceBase
             PipeAccessRights.FullControl,AccessControlType.Allow));
         acl.AddAccessRule(new PipeAccessRule(owner,PipeAccessRights.ReadWrite,AccessControlType.Allow));
         thread=new Thread(()=>Serve(acl)){IsBackground=true};
+        watchdog=new Timer(CheckSdk,null,5000,5000);
         thread.Start();
     }
 
@@ -57,6 +80,7 @@ sealed class AuraHost : ServiceBase
     {
         lock(gate) {
             stopping=true;
+            if(watchdog!=null) watchdog.Dispose();
             if(endpoint!=null) endpoint.Dispose();
         }
         thread.Join(3000);
@@ -97,14 +121,31 @@ sealed class AuraHost : ServiceBase
                 ClassId+@"\InprocServer32","",null) as string;
             if(!String.Equals(registered,expected,StringComparison.OrdinalIgnoreCase) ||
                !File.Exists(expected)) return;
+            InSdk(true);
             sdk=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(ClassId),true));
-            AuraFrames.Run(input,output,(object)sdk,()=>stopping);
+            AuraFrames.Run(input,output,(object)sdk,()=>stopping,InSdk);
         } finally {
-            if(sdk!=null) Marshal.FinalReleaseComObject(sdk);
+            try {
+                if(sdk!=null) {
+                    InSdk(true);
+                    Marshal.FinalReleaseComObject(sdk);
+                }
+            } finally {InSdk(false);}
         }
     }
 }
 #endif
+
+sealed class AuraDeadline
+{
+    long started;
+    internal void Set(long now) {Interlocked.Exchange(ref started,now);}
+    internal bool Expired(long now)
+    {
+        long stamp=Interlocked.Read(ref started);
+        return stamp>0 && now-stamp>=60000 && Interlocked.CompareExchange(ref started,0,stamp)==stamp;
+    }
+}
 
 static class AuraFrames
 {
@@ -118,11 +159,12 @@ static class AuraFrames
         public bool Active;
     }
 
-    internal static void Run(BinaryReader input,BinaryWriter output,dynamic sdk,Func<bool> stopping)
+    internal static void Run(BinaryReader input,BinaryWriter output,dynamic sdk,Func<bool> stopping,Action<bool> busy)
     {
         bool owned=false;
         var devices=new List<Target>();
         try {
+            busy(true);
             foreach(dynamic device in sdk.Enumerate(0u)) {
                 if(stopping() || devices.Count>=64) break;
                 try {
@@ -142,6 +184,7 @@ static class AuraFrames
                     if(t.Lights.Count==count) devices.Add(t);
                 } catch { /* An unsupported device must not hide the others. */ }
             }
+            busy(false);
             output.Write((byte)devices.Count);
             foreach(var target in devices) {
                 var name=System.Text.Encoding.UTF8.GetBytes(target.Name.Substring(0,Math.Min(60,target.Name.Length)));
@@ -159,6 +202,7 @@ static class AuraFrames
                 if(phase>=SimpleSyncRGB.Rainbow.Turn || rgb[5]>100) return;
                 ulong mask=BitConverter.ToUInt64(rgb,6);
                 if(devices.Count<64 && (mask>>devices.Count)!=0) return;
+                busy(true);
                 if(!owned && mask!=0) {sdk.SwitchMode();owned=true;}
                 int color=rgb[0] | rgb[1]<<8 | rgb[2]<<16;
                 ulong applied=0;
@@ -176,11 +220,16 @@ static class AuraFrames
                     } catch { /* Return the successful subset. */ }
                 }
                 if(owned && mask==0) {sdk.ReleaseControl(0u);owned=false;}
+                busy(false);
                 output.Write(applied);
                 output.Flush();
             }
         } finally {
-            if(owned) try {sdk.ReleaseControl(0u);} catch {}
+            if(owned) try {
+                busy(true);
+                sdk.ReleaseControl(0u);
+            } catch {}
+            busy(false);
         }
     }
 }

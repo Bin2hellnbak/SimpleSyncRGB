@@ -49,13 +49,16 @@ static class DeviceChecks
             watch=new AuraRecovery(path);
             watch.Observe(2);
             Assert(watch.Missing==1 && watch.Warning.Contains("Motherboard"));
-            Assert(!watch.CanReplace(1) && !watch.CanReplace(2) && watch.CanReplace(3));
+            Assert(!watch.CanReplace(1) && watch.CanReplace(2) && watch.CanReplace(3));
+            watch.ObserveDirect([gpu],1,1);
+            Assert(watch.Missing==1 && !watch.CanReplace(0));
             Assert(watch.Due(0,true) && !watch.Due(14999,true) && watch.Due(15000,true));
             watch.Observe(2);
             Assert(!watch.Due(30000,true) && watch.Due(45000,true) && watch.Due(105000,true));
             Assert(!watch.Due(220000,true) && watch.Due(225000,true));
             Assert(!watch.NeedsWrite(2) && watch.NeedsWrite(3) && watch.Missing==1);
             watch.Observe(3);
+            Assert(!watch.CanReplace(2) && !watch.CanReplace(1) && watch.CanReplace(3));
             Assert(!watch.NeedsWrite(3) && watch.Warning=="" && !watch.Due(300000,false));
             Assert(!watch.NeedsWrite(2) && watch.Missing==1);
             Assert(!watch.NeedsWrite(0) && watch.Missing==3);
@@ -76,7 +79,21 @@ static class DeviceChecks
             watch.Observe(1);
             Assert(watch.Missing==0 && watch.CanReplace(1));
         } finally {File.Delete(path);}
-        Console.WriteLine("ASUS partial device recovery, persistence, selection, handoff and bounded retries passed");
+        var deadline=new AuraDeadline();
+        Assert(!deadline.Expired(999999));
+        deadline.Set(1000);
+        Assert(!deadline.Expired(60999));
+        deadline.Set(0);
+        Assert(!deadline.Expired(70000));
+        deadline.Set(80000);
+        Assert(deadline.Expired(140000) && !deadline.Expired(150000));
+        var transitions=new List<bool>();
+        using var input=new MemoryStream(AuraDriver.SelectedPacket(0x0033FF,0,0,1));
+        using var output=new MemoryStream();
+        var sdk=new Sdk([new Device(131072,"GPU")]);
+        AuraFrames.Run(new BinaryReader(input),new BinaryWriter(output),sdk,()=>false,transitions.Add);
+        Assert(transitions.SequenceEqual([true,false,true,false,true,false]) && !sdk.Owned);
+        Console.WriteLine("ASUS device recovery, GPU-only direct handoff, SDK deadline, idle and release passed");
     }
     public sealed class Pixel {public uint Color {get;set;}}
     public sealed class Device(uint type,string name,int width=4) {
@@ -100,7 +117,7 @@ static class DeviceChecks
         var sdk=new Sdk(devices);
         using var input=new MemoryStream(AuraDriver.SelectedPacket(0,400,100,mask));
         using var output=new MemoryStream();
-        AuraFrames.Run(new BinaryReader(input),new BinaryWriter(output),sdk,()=>false);
+        AuraFrames.Run(new BinaryReader(input),new BinaryWriter(output),sdk,()=>false,_=>{});
         Assert(!sdk.Owned);
         output.Position=0;
         var inventory=await AuraDriver.Inventory(output,CancellationToken.None);

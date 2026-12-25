@@ -557,8 +557,9 @@ sealed class AuraRecovery
         return returned;
     }
 
-    public bool CanReplace(int coverage)=>coverage!=0 && (coverage&working)==working &&
-        (missing==0 || (coverage&missing)!=0);
+    // A missing board must not keep a functioning GPU on the one-Hz
+    // fallback. Direct mode still checks for the board independently.
+    public bool CanReplace(int coverage)=>coverage!=0 && (coverage&working)==working;
 
     public void RetrySoon() {lock(this) {attempts=0;next=0;}}
 
