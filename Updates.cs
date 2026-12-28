@@ -71,8 +71,8 @@ sealed record Update(Version Version, long Size, string Digest)
 
     // Only this specific, previously reviewed helper can request elevation.
     // Never use a remote update manifest or a user-provided path for the service.
-    internal static readonly Update AuraPackage=new(new Version(1,2,0),2088054,
-        "285A9E6C34AC327D7098B9CB5F24C83B671400741A6AA3B68A9B1DFB5BC52CD9");
+    internal static readonly Update AuraPackage=new(new Version(1,5,4),2088692,
+        "1F56E4BBD0ABE9F4F186534283C624DE8C46CED62260632401617C8E600FCCB9");
     const string AuraFile="SimpleSyncRGB-Aura-Setup.exe";
     internal static bool HasAuraService {
         get {

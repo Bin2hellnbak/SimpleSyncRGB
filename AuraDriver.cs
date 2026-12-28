@@ -65,21 +65,27 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     // LightingService can reload its black profile after input or unlock while
     // the same SDK objects still acknowledge every write. Watch metadata only.
     readonly AuraProfileWatch profile=new();
-    static long ProfileStamp()
+#if TESTING
+    internal long TestStamp,TestNow;
+    internal string? TestPipe;
+#endif
+    long ProfileStamp()
     {
+#if TESTING
+        return TestStamp;
+#else
         try {
             var file=new FileInfo(ScriptPath);
             return file.Exists ? file.LastWriteTimeUtc.Ticks : 0;
         } catch(IOException) {return 0;}
         catch(UnauthorizedAccessException) {return 0;}
+#endif
     }
 
-    internal bool ProfileReplaced()=>Streaming && profile.Changed(ProfileStamp(),Environment.TickCount64);
-
-    static int ServiceId(string name="LightingService")
+    int ServiceId(string name="LightingService")
     {
 #if TESTING
-        return name=="LightingService"?1:0;
+        return name=="LightingService" || TestPipe!=null ? 1 : 0;
 #else
         var processes=Process.GetProcessesByName(name);
         try {return processes.FirstOrDefault(p=>p.SessionId==0)?.Id ??
@@ -115,7 +121,6 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
         if(updates==null) {
             service=ServiceId();
             directId=ServiceId("DeskLinkAura");
-            profile.Start(ProfileStamp());
             status="Connecting to Aura";
             updates=Queue<Output>();
             cancel=new();
@@ -139,7 +144,13 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     internal static byte[] BlendPacket(int rgb,int phase,int level)=>
         [(byte)rgb,(byte)(rgb>>8),(byte)(rgb>>16),(byte)phase,(byte)(phase>>8),(byte)level];
 
-    static NamedPipeClientStream Pipe(int version)=>new(".","DeskLink.Aura.RGB."+version,PipeDirection.InOut,
+    NamedPipeClientStream Pipe(int version)=>new(".",
+#if TESTING
+        (TestPipe??"SimpleSyncRGB.Test.NoService.")+version,
+#else
+        "DeskLink.Aura.RGB."+version,
+#endif
+        PipeDirection.InOut,
         PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
 
     static Process Worker()=>Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
@@ -150,7 +161,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     // Enumeration alone doesn't take control. Keep the static worker serving
     // commands until a new SDK session can cover the working devices too.
     sealed record Candidate(NamedPipeClientStream Pipe,RgbDevice[] Devices);
-    static async Task<Candidate?> TryDirect(CancellationToken stop)
+    async Task<Candidate?> TryDirect(CancellationToken stop)
     {
         var pipe=Pipe(4);
         try {
@@ -288,7 +299,10 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                             if(cold || mask!=lastMask || ack!=lastAck) {
                                 lastMask=mask;lastAck=ack;
                                 recovery.ObserveDirect(inventory,mask,ack);
-                                if(worker!=null) profile.Start(ProfileStamp());
+                                // ReleaseControl can rewrite LastScript.xml after the next
+                                // pipe starts connecting. Baseline only after the first
+                                // acknowledged frame, before publishing Direct status.
+                                if(cold) profile.Start(ProfileStamp());
                                 var selected=inventory.Where((d,i)=>(ack&(1UL<<i))!=0).ToArray();
                                 status=ack==0?"Direct · No devices selected":
                                     ack!=mask?"Direct · Some devices unavailable":
@@ -317,6 +331,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                             int old=direct==modern && wave && value.Color==0 ? Pack(value.Phase,value.Level) : uniform;
                             await SendDirect(direct,old,timeout.Token,direct==modern);
                         }
+                        if(cold) profile.Start(ProfileStamp());
                         cold=false;
                         recovery.Observe(3);
                         status=wave && direct==legacy ? "Direct · Update Aura for wave" : "Direct · Motherboard + GPU";
@@ -362,6 +377,18 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
             recovery.RetrySoon();
         }
         if(Static && !FramePending) updates!.Writer.TryWrite(latest with {Probe=true});
+#if TESTING
+        long now=TestNow;
+#else
+        long now=Environment.TickCount64;
+#endif
+        if(Streaming && profile.Changed(ProfileStamp(),now)) {
+            // Reclaim the LEDs with the most recent frame. Keep the vendor's
+            // fade, monitor sample and lock state intact during a profile reload.
+            await Release();
+            await Enqueue(latest);
+            return;
+        }
         if(!Streaming || recovery.Missing==0) {if(live is {IsCompleted:true}) live=null;return;}
         if(live is {IsCompleted:true}) {
             int available=await live;

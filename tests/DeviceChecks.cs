@@ -1,9 +1,52 @@
 using SimpleSyncRGB;
 using System.Text;
+using System.IO.Pipes;
 
 static class DeviceChecks
 {
     static void Assert(bool pass) {if(!pass) throw new Exception("RGB inventory regression");}
+    internal static async Task ProfileReconnect()
+    {
+        var driver=new AuraDriver {TestPipe="SimpleSyncRGB.Test."+Guid.NewGuid()+".",TestStamp=100,TestNow=5000};
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var token=stop.Token;
+        const int blue=0xB4764A;
+        async Task Connect(Func<Task> send,long duringHandshake)
+        {
+            using var server=new NamedPipeServerStream(driver.TestPipe+"4",PipeDirection.InOut,1,
+                PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            await send();
+            await server.WaitForConnectionAsync(token);
+            var greeting=new byte[4];
+            await server.ReadExactlyAsync(greeting,token);
+            Assert(BitConverter.ToUInt32(greeting)==0x34424C44u);
+            // The old SDK session releases asynchronously while the new one
+            // is enumerating. ASUS saves its old black effect at this point.
+            driver.TestStamp=duringHandshake;
+            await server.WriteAsync(new byte[]{2,0,0,1,0,5,0,0,0,0,2,0,22,0,0},token);
+            var frame=new byte[14];
+            await server.ReadExactlyAsync(frame,token);
+            Assert(frame.SequenceEqual(AuraDriver.SelectedPacket(blue,0,0,3)));
+            await server.WriteAsync(BitConverter.GetBytes(3UL),token);
+            while(!driver.Streaming) await Task.Delay(5,token);
+        }
+        try {
+            await Connect(()=>driver.Set(blue),101);
+            await driver.Check();
+            Assert(driver.Streaming);
+            driver.TestStamp=200;
+            await Connect(driver.Check,201);
+            foreach(long t in new long[]{10000,35000,40000,70000,125000}) {
+                driver.TestNow=t;
+                await driver.Check();
+                Assert(driver.Streaming);
+            }
+            driver.TestStamp=300;
+            await Connect(driver.Check,301);
+            Assert(driver.Streaming);
+        } finally {await driver.Release();}
+        Console.WriteLine("Aura reconnect ignores its own delayed profile write, preserves colour and detects a later takeover");
+    }
     // Same stdin/stdout protocol as the isolated worker. Fail if recovery
     // writes black, repeats the first colour or restores an old frame.
     public static void MockWorker()
