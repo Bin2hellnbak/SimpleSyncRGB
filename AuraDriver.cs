@@ -53,6 +53,8 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     Process? worker;
     readonly record struct Output(int Color,int Phase=0,int Level=0,bool Probe=false);
     readonly AuraRecovery recovery=new(history);
+    readonly AuraScanGuard scans=new();
+    internal void RefreshDevices()=>scans.Reset();
     Output latest;
     Channel<Output>? updates;
     Task? pump;
@@ -60,7 +62,8 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     int service,directId;
     bool reconnectBlend;
     volatile string status="Connecting to Aura";
-    public string Status=>status+(Static || Streaming ? recovery.Warning : "");
+    public string Status=>status+(Static || Streaming ? recovery.Warning : "")+
+        (Static && scans.Paused ? " · Direct scan paused" : "");
 
     // LightingService can reload its black profile after input or unlock while
     // the same SDK objects still acknowledge every write. Watch metadata only.
@@ -68,6 +71,9 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
 #if TESTING
     internal long TestStamp,TestNow;
     internal string? TestPipe;
+    internal int ScanTimeout=45000;
+#else
+    const int ScanTimeout=45000;
 #endif
     long ProfileStamp()
     {
@@ -119,12 +125,14 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     Task Enqueue(Output color)
     {
         if(updates==null) {
-            service=ServiceId();
+            int vendor=ServiceId();
+            if(vendor!=service) scans.Reset();
+            service=vendor;
             directId=ServiceId("DeskLinkAura");
             status="Connecting to Aura";
             updates=Queue<Output>();
             cancel=new();
-            pump=Run(updates.Reader,directId!=0,cancel.Token);
+            pump=Run(updates.Reader,directId!=0 && !scans.Paused,cancel.Token);
         }
         latest=color;
         if(pump!.IsCompleted || !updates.Writer.TryWrite(color)) throw new IOException();
@@ -164,13 +172,17 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
     async Task<Candidate?> TryDirect(CancellationToken stop)
     {
         var pipe=Pipe(4);
+        bool requested=false;
         try {
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
-            timeout.CancelAfter(45000);
+            timeout.CancelAfter(ScanTimeout);
             await pipe.ConnectAsync(250,timeout.Token);
             await pipe.WriteAsync(new byte[]{68,76,66,52},timeout.Token);
+            requested=true;
             return new(pipe,await Inventory(pipe,timeout.Token));
-        } catch(Exception) {
+        } catch(Exception ex) {
+            if(requested && !stop.IsCancellationRequested && ex is OperationCanceledException)
+                scans.TimedOut();
             pipe.Dispose();
             return null;
         }
@@ -261,12 +273,15 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                     }
                     if(!tryDirect && probe==null && (value.Probe || directId!=0) &&
                         recovery.Due(Environment.TickCount64,true)) {
-                        if(directId!=0 && waitForCorsair?.Invoke()!=true) probe=TryDirect(probing.Token);
-                        if(value.Probe) {
-                            await worker.StandardInput.WriteLineAsync("check");
+                        if(directId!=0 && !scans.Paused && waitForCorsair?.Invoke()!=true) probe=TryDirect(probing.Token);
+                        if(value.Probe || scans.Paused) {
+                            bool paused=scans.Paused;
+                            await worker.StandardInput.WriteLineAsync(paused?"inventory":"check");
                             var result=await worker.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10),stop);
-                            if(!int.TryParse(result,out int eligible) || eligible is <0 or >3) throw new IOException();
-                            if(!recovery.NeedsWrite(eligible)) return;
+                            if(!int.TryParse(result,out int report) || report<0 || report>(paused?15:3)) throw new IOException();
+                            int eligible=report&3;
+                            if(paused && scans.Returned(report>>2)) recovery.RetrySoon();
+                            if(!recovery.NeedsWrite(eligible) && value.Probe) return;
                         }
                     } else if(value.Probe && !tryDirect) return;
                 }
@@ -274,7 +289,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                 int uniform=Rainbow.Overlay(value.Color,value.Phase,value.Level);
                 if(tryDirect) {
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
-                    timeout.CancelAfter(cold ? 45000 : 2000);
+                    timeout.CancelAfter(cold ? ScanTimeout : 2000);
                     try {
                         if(direct==multi || upgrade!=null) {
                             reconnectBlend=true;
@@ -302,7 +317,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                                 // ReleaseControl can rewrite LastScript.xml after the next
                                 // pipe starts connecting. Baseline only after the first
                                 // acknowledged frame, before publishing Direct status.
-                                if(cold) profile.Start(ProfileStamp());
+                                if(cold) {profile.Start(ProfileStamp());scans.Reset();}
                                 var selected=inventory.Where((d,i)=>(ack&(1UL<<i))!=0).ToArray();
                                 status=ack==0?"Direct · No devices selected":
                                     ack!=mask?"Direct · Some devices unavailable":
@@ -331,7 +346,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                             int old=direct==modern && wave && value.Color==0 ? Pack(value.Phase,value.Level) : uniform;
                             await SendDirect(direct,old,timeout.Token,direct==modern);
                         }
-                        if(cold) profile.Start(ProfileStamp());
+                        if(cold) {profile.Start(ProfileStamp());scans.Reset();}
                         cold=false;
                         recovery.Observe(3);
                         status=wave && direct==legacy ? "Direct · Update Aura for wave" : "Direct · Motherboard + GPU";
@@ -339,6 +354,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                     }
                     catch(Exception ex) when(ex is IOException or OperationCanceledException) {
                         stop.ThrowIfCancellationRequested();
+                        if(ex is OperationCanceledException) scans.TimedOut();
                         direct.Dispose();
                         tryDirect=false;
                     }
@@ -493,10 +509,10 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                 string devices=((dynamic)service).get_QueryAllDevice();
                 if(input=="?") {Console.Error.WriteLine(LiveMask(devices));return;}
                 var current=ReadScript();
-                if(input=="check") {
+                if(input=="check" || input=="inventory") {
                     int eligible=0;
                     try {eligible=Paint(current,devices,0).Applied;} catch(InvalidDataException) {}
-                    Console.Error.WriteLine(eligible);
+                    Console.Error.WriteLine(input=="inventory" ? (LiveMask(devices)<<2)|eligible : eligible);
                     continue;
                 }
                 if(input.Length!=6 || !int.TryParse(input,NumberStyles.HexNumber,CultureInfo.InvariantCulture,out int color)) return;
@@ -514,6 +530,28 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null,string? history=null) : 
                 try {if(ReadScript().Trim()==last.Trim()) Apply(service,original);} catch {}
             }
         }
+    }
+}
+
+// Restarting the helper doesn't fix a hung vendor SDK. Keep this budget across
+// pipe sessions and helper PID changes, including static fallback and unlock.
+sealed class AuraScanGuard
+{
+    int timeouts;
+    int previous=-1;
+    internal bool Paused=>Volatile.Read(ref timeouts)>=2;
+    internal void TimedOut()=>Interlocked.Increment(ref timeouts);
+    internal void Reset()
+    {
+        previous=-1;
+        Volatile.Write(ref timeouts,0);
+    }
+    internal bool Returned(int live)
+    {
+        bool added=previous>=0 && (live&~previous)!=0;
+        previous=live;
+        if(added) Reset();
+        return added;
     }
 }
 

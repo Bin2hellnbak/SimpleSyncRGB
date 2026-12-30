@@ -5,6 +5,42 @@ using System.IO.Pipes;
 static class DeviceChecks
 {
     static void Assert(bool pass) {if(!pass) throw new Exception("RGB inventory regression");}
+    internal static async Task StalledScan()
+    {
+        var guard=new AuraScanGuard();
+        guard.TimedOut();
+        Assert(!guard.Paused);
+        guard.TimedOut();
+        Assert(guard.Paused && !guard.Returned(2));
+        for(int i=0;i<126;i++) Assert(!guard.Returned(2) && guard.Paused);
+        Assert(guard.Returned(3) && !guard.Paused);
+
+        var driver=new AuraDriver {TestPipe="SimpleSyncRGB.Test."+Guid.NewGuid()+".",ScanTimeout=250};
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var token=stop.Token;
+        async Task Attempt(bool expectScan,bool paused)
+        {
+            using var server=new NamedPipeServerStream(driver.TestPipe+"4",PipeDirection.InOut,1,
+                PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            var connection=server.WaitForConnectionAsync(token);
+            try {
+                await driver.Set(0x7C0202);
+                if(expectScan) {
+                    await connection;
+                    var greeting=new byte[4];
+                    await server.ReadExactlyAsync(greeting,token);
+                }
+                while(!driver.Static) await Task.Delay(5,token);
+                Assert(connection.IsCompleted==expectScan && driver.Status.Contains("Direct scan paused")==paused);
+            } finally {await driver.Release();}
+        }
+        await Attempt(true,false);
+        await Attempt(true,true);
+        await Attempt(false,true);
+        driver.RefreshDevices();
+        await Attempt(true,false);
+        Console.WriteLine("Hung Aura scans stop after two timeouts across sessions and resume on device return or manual refresh");
+    }
     internal static async Task ProfileReconnect()
     {
         var driver=new AuraDriver {TestPipe="SimpleSyncRGB.Test."+Guid.NewGuid()+".",TestStamp=100,TestNow=5000};

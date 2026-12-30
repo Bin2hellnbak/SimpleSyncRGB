@@ -45,6 +45,7 @@ await UpdateTests.Run();
 DeviceChecks.Recovery();
 await DeviceChecks.RestoreBoard();
 await DeviceChecks.ProfileReconnect();
+await DeviceChecks.StalledScan();
 var watch=new AuraProfileWatch();
 watch.Start(100);
 Check(!watch.Changed(100,1000) && !watch.Changed(0,1500));

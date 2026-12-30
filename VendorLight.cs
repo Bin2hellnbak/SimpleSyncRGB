@@ -69,7 +69,10 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 try {await chroma.Check();return;} catch {}
             }
             if(driver is Icue icue) icue.RescanAfterSleep();
-            else await driver.Release();
+            else {
+                await driver.Release();
+                if(driver is AuraDriver aura) aura.RefreshDevices();
+            }
             ResetOutput();
             appliedRevision=null;
             retryAt=0;

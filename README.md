@@ -62,6 +62,8 @@ For the **Lian Li O11 Dynamic Razer Edition** (1532:0F13), SimpleSyncRGB keeps o
 
 ### ASUS recovery
 
+After two consecutive ASUS SDK timeouts, SimpleSyncRGB pauses direct scans. A helper restart alone won't trigger another scan. Static lighting continues where available. When ASUS reports a returning device or its LightingService restarts, the app can try direct control again. To retry immediately, choose **Refresh devices** under ASUS.
+
 SimpleSyncRGB remembers whether a motherboard and graphics card have participated in sync. It stores two flags locally in `aura.targets`, without device names. If one disappears, the ASUS row shows which one is missing. The app checks again with increasing delays of up to two minutes and reapplies the current lighting when ASUS makes the device available again. A working GPU can return to direct control while the motherboard is still missing.
 
 The optional DeskLink Aura service from version 1.5.4 watches for ASUS SDK calls that stall for a full minute of awake time. Windows restarts just that helper after 15 seconds, backing off to 60 and then 120 seconds on repeated failures. The timer ignores sleep and idle time between RGB commands. Recovery leaves ASUS LightingService, iCUE and Chroma running. If a device stays missing, check whether Armoury Crate lists it in Aura Sync.
